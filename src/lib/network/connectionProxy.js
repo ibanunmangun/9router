@@ -66,12 +66,12 @@ export async function resolveConnectionProxyConfig(providerSpecificData = {}, co
     }
 
     if (legacy.connectionProxyEnabled && legacy.connectionProxyUrl) return { source: "legacy", proxyPoolId: selectedPoolId || null, proxyPool: null, strictProxy: poolStrictProxy, ...legacy };
-    if (scope?.startsWith("freebuff::")) return { source: "pool", proxyPoolId: null, proxyPool: null, noFitPool: true, connectionProxyEnabled: false, connectionProxyUrl: "", connectionNoProxy: "", strictProxy: true };
+    const requiresFitPool = strategy === "smart" && proxyPoolIds.length > 0;
+    if (poolStrictProxy || requiresFitPool || scope?.startsWith("freebuff::")) return { source: "pool", proxyPoolId: null, proxyPool: null, noFitPool: true, connectionProxyEnabled: false, connectionProxyUrl: "", connectionNoProxy: "", strictProxy: true };
     return { source: "none", proxyPoolId: proxyPoolId || null, proxyPool: null, strictProxy: poolStrictProxy, ...legacy };
   } catch (error) {
     console.error("[resolveConnectionProxyConfig] Failed to resolve proxy config:", error);
-    const freebuffScope = providerSpecificData?.proxyPoolScope?.startsWith("freebuff::") === true;
-    return { source: "error", proxyPoolId: null, proxyPool: null, connectionProxyEnabled: false, connectionProxyUrl: "", connectionNoProxy: "", noFitPool: freebuffScope, strictProxy: freebuffScope };
+    return { source: "error", proxyPoolId: null, proxyPool: null, connectionProxyEnabled: true, connectionProxyUrl: "", connectionNoProxy: "", noFitPool: true, strictProxy: true };
   }
 }
 

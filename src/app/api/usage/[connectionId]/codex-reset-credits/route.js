@@ -2,7 +2,8 @@
 import "open-sse/index.js";
 
 import { getProviderConnectionById } from "@/lib/localDb";
-import { consumeCodexRateLimitResetCredit, getCodexRateLimitResetCredits } from "open-sse/services/usage.js";
+import { consumeCodexRateLimitResetCredit, getCodexRateLimitResetCredits, getCodexUsage } from "open-sse/services/usage.js";
+import { buildQuotaProxyOptions, releaseObservedQuotaLocks } from "@/sse/services/quotaRecovery.js";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { refreshAndUpdateCredentials } from "../route.js";
 
@@ -63,14 +64,8 @@ async function getCodexConnection(connectionId) {
     return { response: Response.json({ error: "Codex reset credits require an OAuth or access-token connection." }, { status: 400 }) };
   }
 
-  const proxyConfig = await resolveConnectionProxyConfig(connection.providerSpecificData);
-  const proxyOptions = {
-    connectionProxyEnabled: proxyConfig.connectionProxyEnabled === true,
-    connectionProxyUrl: proxyConfig.connectionProxyUrl || "",
-    connectionNoProxy: proxyConfig.connectionNoProxy || "",
-    vercelRelayUrl: proxyConfig.vercelRelayUrl || "",
-    strictProxy: false,
-  };
+  const proxyConfig = await resolveConnectionProxyConfig(connection.providerSpecificData, connection.id);
+  const proxyOptions = buildQuotaProxyOptions(proxyConfig);
 
   return { connection, isOAuth, proxyOptions };
 }
@@ -135,6 +130,7 @@ export async function POST(request, { params }) {
 
     // Server-generated redeem id prevents client-controlled replay
     const redeemRequestId = crypto.randomUUID();
+    const observedConnection = { ...connection };
     let consumeResult = await consumeCodexRateLimitResetCredit(connection.accessToken, redeemRequestId, proxyOptions);
 
     if (isOAuth && isAuthExpiredResult(consumeResult) && connection.refreshToken) {
@@ -144,6 +140,15 @@ export async function POST(request, { params }) {
         consumeResult = await consumeCodexRateLimitResetCredit(connection.accessToken, redeemRequestId, proxyOptions);
       } catch (retryError) {
         console.warn(`[Codex Reset Credits] force refresh failed: ${retryError.message}`);
+      }
+    }
+
+    if (consumeResult.ok) {
+      try {
+        const usage = await getCodexUsage(connection.accessToken, proxyOptions);
+        if (usage?.quotas && !usage.message) await releaseObservedQuotaLocks(observedConnection, usage);
+      } catch (error) {
+        console.warn(`[Codex Reset Credits] failed to clear local locks: ${error.message}`);
       }
     }
 

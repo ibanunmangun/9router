@@ -2,6 +2,16 @@ import { v4 as uuidv4 } from "uuid";
 import { getAdapter } from "../driver.js";
 import { keyAccessFromColumns, keyAccessToColumns, normalizeAllowList } from "@/shared/utils/keyAccess.js";
 import { KEY_ACCESS_UNRESTRICTED } from "@/shared/constants/keyAccess.js";
+import { isKeyExpired, limitPeriodBounds } from "@/shared/utils/keyLimits.js";
+
+function limitFromColumns(row) {
+  if (!row.limitType || !(row.limitValue > 0)) return null;
+  return { type: row.limitType, value: row.limitValue, reset: row.limitReset || "never" };
+}
+
+function limitToColumns(limit) {
+  return limit ? [limit.type, limit.value, limit.reset] : [null, null, null];
+}
 
 function parseJsonArray(value, defaultValue) {
   if (!value) return defaultValue;
@@ -19,6 +29,7 @@ function rowToKey(row) {
     id: row.id,
     key: row.key,
     name: row.name,
+    note: row.note || null,
     machineId: row.machineId,
     isActive: row.isActive === 1 || row.isActive === true,
     allowedModels: parseJsonArray(row.allowedModels, []),
@@ -31,6 +42,7 @@ function rowToKey(row) {
     maxSpendUsdPerDay: row.maxSpendUsdPerDay ?? null,
     createdAt: row.createdAt,
     access: keyAccessFromColumns(row.accessRestricted, row.accessAllow),
+    limit: limitFromColumns(row),
   };
 }
 
@@ -82,6 +94,7 @@ export async function createApiKey(name, machineId, extra = {}) {
   const apiKey = {
     id: uuidv4(),
     name,
+    note: extra.note ?? null,
     key: result.key,
     machineId,
     isActive: true,
@@ -95,12 +108,14 @@ export async function createApiKey(name, machineId, extra = {}) {
     maxSpendUsdPerDay: extra.maxSpendUsdPerDay ?? null,
     createdAt: new Date().toISOString(),
     access: accessForWrite(extra),
+    limit: extra.limit || null,
   };
   const row = keyToRow(apiKey);
   const cols = keyAccessToColumns(apiKey.access);
   db.run(
-    `INSERT INTO apiKeys(id, key, name, machineId, isActive, allowedModels, blockedModels, allowedCombos, scopes, expiresAt, lastUsedAt, maxRequestsPerDay, maxSpendUsdPerDay, createdAt, accessRestricted, accessAllow) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [row.id, row.key, row.name, row.machineId, row.isActive, row.allowedModels, row.blockedModels, row.allowedCombos, row.scopes, row.expiresAt, row.lastUsedAt, row.maxRequestsPerDay, row.maxSpendUsdPerDay, row.createdAt, cols.accessRestricted, cols.accessAllow]
+    `INSERT INTO apiKeys(id, key, name, machineId, isActive, allowedModels, blockedModels, allowedCombos, scopes, expiresAt, lastUsedAt, maxRequestsPerDay, maxSpendUsdPerDay, createdAt, accessRestricted, accessAllow, note, limitType, limitValue, limitReset) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [row.id, row.key, row.name, row.machineId, row.isActive, row.allowedModels, row.blockedModels, row.allowedCombos, row.scopes, row.expiresAt, row.lastUsedAt, row.maxRequestsPerDay, row.maxSpendUsdPerDay, row.createdAt, cols.accessRestricted, cols.accessAllow, row.note,
+      ...limitToColumns(apiKey.limit)]
   );
   return apiKey;
 }
@@ -114,6 +129,8 @@ export async function updateApiKey(id, data) {
     const merged = {
       ...rowToKey(row),
       ...(data.name !== undefined ? { name: data.name } : {}),
+      ...(data.note !== undefined ? { note: data.note } : {}),
+      ...(data.limit !== undefined ? { limit: data.limit } : {}),
       ...(data.isActive !== undefined ? { isActive: data.isActive } : {}),
       ...(data.allowedModels !== undefined ? { allowedModels: data.allowedModels } : {}),
       ...(data.blockedModels !== undefined ? { blockedModels: data.blockedModels } : {}),
@@ -127,8 +144,9 @@ export async function updateApiKey(id, data) {
     const r = keyToRow(merged);
     const cols = keyAccessToColumns(merged.access);
     db.run(
-      `UPDATE apiKeys SET key = ?, name = ?, machineId = ?, isActive = ?, allowedModels = ?, blockedModels = ?, allowedCombos = ?, scopes = ?, expiresAt = ?, maxRequestsPerDay = ?, maxSpendUsdPerDay = ?, accessRestricted = ?, accessAllow = ? WHERE id = ?`,
-      [r.key, r.name, r.machineId, r.isActive, r.allowedModels, r.blockedModels, r.allowedCombos, r.scopes, r.expiresAt, r.maxRequestsPerDay, r.maxSpendUsdPerDay, cols.accessRestricted, cols.accessAllow, id]
+      `UPDATE apiKeys SET key = ?, name = ?, machineId = ?, isActive = ?, allowedModels = ?, blockedModels = ?, allowedCombos = ?, scopes = ?, expiresAt = ?, maxRequestsPerDay = ?, maxSpendUsdPerDay = ?, accessRestricted = ?, accessAllow = ?, note = ?, limitType = ?, limitValue = ?, limitReset = ? WHERE id = ?`,
+      [r.key, r.name, r.machineId, r.isActive, r.allowedModels, r.blockedModels, r.allowedCombos, r.scopes, r.expiresAt, r.maxRequestsPerDay, r.maxSpendUsdPerDay, cols.accessRestricted, cols.accessAllow, merged.note || null,
+        ...limitToColumns(merged.limit), id]
     );
     result = rowToKey(db.get(`SELECT * FROM apiKeys WHERE id = ?`, [id]));
   });
@@ -143,8 +161,8 @@ export async function deleteApiKey(id) {
 
 export async function validateApiKey(key) {
   const db = await getAdapter();
-  const row = db.get(`SELECT isActive FROM apiKeys WHERE key = ?`, [key]);
-  if (!row) return false;
+  const row = db.get(`SELECT isActive, expiresAt FROM apiKeys WHERE key = ?`, [key]);
+  if (!row || isKeyExpired(row)) return false;
   return row.isActive === 1 || row.isActive === true;
 }
 
@@ -157,4 +175,16 @@ export async function getApiKeyMetadata(key) {
 export async function touchApiKey(key) {
   const db = await getAdapter();
   db.run(`UPDATE apiKeys SET lastUsedAt = ? WHERE key = ?`, [new Date().toISOString(), key]);
+}
+
+/** Spend of `key` in its limit's current reset period: { cost, tokens }. */
+export async function getApiKeyPeriodUsage(key, reset, now = new Date()) {
+  const db = await getAdapter();
+  const { start } = limitPeriodBounds(reset, now);
+  const row = db.get(
+    `SELECT COALESCE(SUM(cost), 0) AS cost, COALESCE(SUM(promptTokens + completionTokens), 0) AS tokens
+     FROM usageHistory WHERE apiKey = ?${start ? " AND timestamp >= ?" : ""}`,
+    start ? [key, start.toISOString()] : [key]
+  );
+  return { cost: row?.cost || 0, tokens: row?.tokens || 0 };
 }

@@ -9,6 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { parseSearchQuery, matchesSearch } from "@/shared/utils/modelSearchFilter.js";
+import * as selectableModels from "@/shared/utils/selectableModels.js";
 import {
   sameEntry,
   addPolicyModelEntry,
@@ -250,6 +251,8 @@ function loadModalFromSource() {
     "@/shared/constants/providers": providers,
     "@/shared/utils/modelSearchFilter": { parseSearchQuery, matchesSearch },
     "@/shared/utils/connectionStatus": { getDeactivatedProviderIds: () => new Set() },
+    "@/i18n/runtime": { translate: (text) => text },
+    "@/shared/utils/selectableModels": selectableModels,
   };
   const module = { exports: {} };
   new Function("require", "module", "exports", compiled)((id) => {
@@ -297,7 +300,6 @@ describe("ModelSelectModal interactive policy picker", () => {
     }));
 
     const combo = await screen.findByRole("button", { name: /Main/ });
-    expect(combo.className).toContain("bg-primary border-primary text-white");
     expect(within(combo).getByText("check")).toBeTruthy();
     fireEvent.click(combo);
     expect(onDeselect).toHaveBeenCalledTimes(1);

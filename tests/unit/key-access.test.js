@@ -12,6 +12,7 @@ const fx = vi.hoisted(() => ({
   aliases: { fast: "openai/model-a", bee: "openai/model-b" },
   keys: {},
   usage: { requests: 0, cost: 0 },
+  periodUsage: { cost: 0, tokens: 0 },
 }));
 
 vi.mock("@/lib/localDb", () => ({
@@ -20,7 +21,11 @@ vi.mock("@/lib/localDb", () => ({
   getProviderNodes: async (filter = {}) => fx.nodes.filter((n) => !filter.type || n.type === filter.type),
 }));
 vi.mock("@/lib/db/repos/combosRepo.js", () => ({ getCombos: async () => fx.combos }));
-vi.mock("@/lib/db/repos/apiKeysRepo.js", () => ({ getApiKeyByKey: async (k) => fx.keys[k] || null, touchApiKey: vi.fn(async () => {}) }));
+vi.mock("@/lib/db/repos/apiKeysRepo.js", () => ({
+  getApiKeyByKey: async (k) => fx.keys[k] || null,
+  touchApiKey: vi.fn(async () => {}),
+  getApiKeyPeriodUsage: async () => fx.periodUsage,
+}));
 vi.mock("@/lib/db/repos/usageRepo", () => ({ getDailyUsageForApiKey: async () => fx.usage }));
 vi.mock("@/sse/utils/logger.js", () => ({ warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() }));
 
@@ -46,6 +51,7 @@ async function status(k, model) {
 beforeEach(() => {
   fx.keys = {};
   fx.usage = { requests: 0, cost: 0 };
+  fx.periodUsage = { cost: 0, tokens: 0 };
   key("open", { restricted: false, allow: [] });
   key("combo", { restricted: true, allow: ["main"] }); // case differs from combo "Main" on purpose
   key("b", { restricted: true, allow: ["openai/MODEL-B"] });
@@ -66,6 +72,17 @@ beforeEach(() => {
 });
 
 describe("unrestricted passthrough", () => {
+  it("enforces period limits on unrestricted keys without losing daily policy context", async () => {
+    fx.keys["sk-open"].limit = { type: "tokens", value: 100, reset: "weekly" };
+    fx.keys["sk-open"].maxRequestsPerDay = 2;
+    fx.periodUsage = { cost: 0, tokens: 100 };
+    const ctx = await ctxFor("sk-open");
+    expect(ctx.maxRequestsPerDay).toBe(2);
+    const denied = await engine.evaluateKeyPolicy(ctx, "openai/model-a");
+    expect(denied.status).toBe(429);
+    expect(denied.headers.get("x-should-retry")).toBe("false");
+  });
+
   it("no key and unknown key yield no context; unrestricted keys retain policy metadata", async () => {
     expect(await ctxFor(null)).toBeNull();
     expect(await ctxFor("sk-nope")).toBeNull();

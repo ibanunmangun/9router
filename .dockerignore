@@ -17,6 +17,10 @@ coverage
 # Runtime data and logs
 data
 logs
+.omo*
+*.tar.gz
+test-results*.json
+*.log
 
 # Local env files (inject at runtime via --env-file or -e)
 .env

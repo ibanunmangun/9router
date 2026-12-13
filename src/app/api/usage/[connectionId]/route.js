@@ -8,6 +8,7 @@ import { getExecutor } from "open-sse/executors/index.js";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { USAGE_APIKEY_PROVIDERS } from "@/shared/constants/providers";
 import { isLeaseConnection } from "open-sse/services/minimaxCodeLease.js";
+import { buildQuotaProxyOptions, getRecoverableQuotaLockModels, releaseRateLimitFromUsage } from "@/sse/services/quotaRecovery.js";
 
 // Detect auth-expired messages returned by usage providers instead of throwing
 const AUTH_EXPIRED_PATTERNS = ["expired", "authentication", "unauthorized", "401", "re-authorize"];
@@ -159,15 +160,8 @@ export async function GET(request, { params }) {
       return Response.json({ message: "Usage not available for this connection" });
     }
 
-    // Resolve connection proxy config; force strictProxy=false so quota/refresh fall back to direct on failure
-    const proxyConfig = await resolveConnectionProxyConfig(connection.providerSpecificData);
-    const proxyOptions = {
-      connectionProxyEnabled: proxyConfig.connectionProxyEnabled === true,
-      connectionProxyUrl: proxyConfig.connectionProxyUrl || "",
-      connectionNoProxy: proxyConfig.connectionNoProxy || "",
-      vercelRelayUrl: proxyConfig.vercelRelayUrl || "",
-      strictProxy: false,
-    };
+    const proxyConfig = await resolveConnectionProxyConfig(connection.providerSpecificData, connection.id);
+    const proxyOptions = buildQuotaProxyOptions(proxyConfig);
 
     // Refresh credentials only for OAuth connections (apikey has no token refresh)
     if (isOAuth) {
@@ -182,8 +176,12 @@ export async function GET(request, { params }) {
       }
     }
 
+    const isRateLimited = getRecoverableQuotaLockModels(connection).length > 0 || Number(connection.errorCode) === 429;
+    const readOptions = { force: force || isRateLimited };
+    const observedConnection = { ...connection };
+
     // Fetch usage from provider API
-    let usage = await getUsageForProvider(connection, proxyOptions, { force });
+    let usage = await getUsageForProvider(connection, proxyOptions, readOptions);
 
     // If provider returned an auth-expired message instead of throwing,
     // force-refresh token and retry once (OAuth only)
@@ -191,9 +189,17 @@ export async function GET(request, { params }) {
       try {
         const retryResult = await refreshAndUpdateCredentials(connection, true, proxyOptions);
         connection = retryResult.connection;
-        usage = await getUsageForProvider(connection, proxyOptions, { force });
+        usage = await getUsageForProvider(connection, proxyOptions, readOptions);
       } catch (retryError) {
         console.warn(`[Usage] ${connection.provider}: force refresh failed: ${retryError.message}`);
+      }
+    }
+
+    if (isRateLimited) {
+      try {
+        await releaseRateLimitFromUsage(connection.id, usage, observedConnection);
+      } catch (error) {
+        console.warn(`[Usage] ${connection.provider}: failed to release 429 lock: ${error.message}`);
       }
     }
 

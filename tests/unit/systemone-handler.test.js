@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   getSettings: vi.fn(),
   isValidApiKey: vi.fn(),
-  getApiKeyPolicyError: vi.fn(),
+  evaluateKeyPolicy: vi.fn(),
   getModelInfo: vi.fn(),
   getProviderCredentials: vi.fn(),
   handleSystemoneCore: vi.fn(),
@@ -11,24 +11,30 @@ const mocks = vi.hoisted(() => ({
   checkAndRefreshToken: vi.fn(),
 }));
 
-vi.mock("../../src/lib/localDb.js", () => ({ getSettings: mocks.getSettings }));
+vi.mock("../../src/lib/localDb.js", () => ({ getSettings: mocks.getSettings, getCustomModels: vi.fn(async () => []) }));
 vi.mock("../../src/sse/services/auth.js", () => ({
   getProviderCredentials: mocks.getProviderCredentials,
   markAccountUnavailable: vi.fn(),
   clearAccountError: vi.fn(),
   extractApiKey: (request) => request.headers.get("authorization")?.replace(/^Bearer /, "") || null,
   isValidApiKey: mocks.isValidApiKey,
-  getApiKeyPolicyError: mocks.getApiKeyPolicyError,
 }));
 vi.mock("../../src/sse/services/model.js", () => ({ getModelInfo: mocks.getModelInfo }));
-vi.mock("open-sse/handlers/systemoneCore.js", () => ({ handleSystemoneCore: mocks.handleSystemoneCore }));
+vi.mock("open-sse/handlers/systemoneCore.js", () => ({ handleSystemoneCore: mocks.handleSystemoneCore, validateSystemonePayload: vi.fn(() => null) }));
+vi.mock("../../src/sse/services/keyAccess.js", () => ({
+  getKeyAccessContext: vi.fn(async (req) => req.headers.has("authorization") ? {} : null),
+  evaluateKeyPolicy: mocks.evaluateKeyPolicy,
+  getUsageRequestId: vi.fn(() => "test-request"),
+}));
 vi.mock("../../src/lib/usageDb.js", () => ({ saveRequestUsage: mocks.saveRequestUsage }));
 vi.mock("../../src/sse/services/tokenRefresh.js", () => ({ checkAndRefreshToken: mocks.checkAndRefreshToken }));
 vi.mock("open-sse/utils/error.js", () => ({
   errorResponse: (status, message) => Response.json({ error: message }, { status }),
   unavailableResponse: (status, message) => Response.json({ error: message }, { status }),
 }));
-vi.mock("open-sse/config/runtimeConfig.js", () => ({ HTTP_STATUS: { BAD_REQUEST: 400, UNAUTHORIZED: 401, SERVICE_UNAVAILABLE: 503 } }));
+vi.mock("open-sse/config/runtimeConfig.js", async (importOriginal) => ({
+  ...await importOriginal(),
+}));
 vi.mock("../../src/sse/utils/logger.js", () => ({ request: vi.fn(), debug: vi.fn(), warn: vi.fn(), info: vi.fn(), error: vi.fn(), maskKey: (key) => key }));
 
 import { handleSystemone } from "../../src/sse/handlers/systemone.js";
@@ -45,7 +51,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.getSettings.mockResolvedValue({ requireApiKey: false });
   mocks.isValidApiKey.mockResolvedValue(true);
-  mocks.getApiKeyPolicyError.mockResolvedValue(null);
+  mocks.evaluateKeyPolicy.mockResolvedValue(null);
   mocks.getModelInfo.mockResolvedValue({ provider: "provider", model: "model" });
   mocks.getProviderCredentials.mockResolvedValue({ connectionId: "conn-1", connectionName: "Account" });
   mocks.checkAndRefreshToken.mockResolvedValue({ accessToken: "token" });
@@ -59,7 +65,7 @@ describe("System One policy and accounting", () => {
     [403, "denied model"],
     [429, "daily limit"],
   ])("rejects a supplied key for %s without an upstream call", async (status) => {
-    mocks.getApiKeyPolicyError.mockResolvedValue({ status, message: "blocked" });
+    mocks.evaluateKeyPolicy.mockResolvedValue(Response.json({ error: "blocked" }, { status }));
     const response = await handleSystemone(request("sk-test"));
     expect(response.status).toBe(status);
     expect(mocks.handleSystemoneCore).not.toHaveBeenCalled();
@@ -67,10 +73,10 @@ describe("System One policy and accounting", () => {
   });
 
   it("applies a supplied key policy when requireApiKey is disabled", async () => {
-    mocks.getApiKeyPolicyError.mockResolvedValue({ status: 403, message: "blocked" });
+    mocks.evaluateKeyPolicy.mockResolvedValue(Response.json({ error: "blocked" }, { status: 403 }));
     const response = await handleSystemone(request("sk-test"));
     expect(response.status).toBe(403);
-    expect(mocks.getApiKeyPolicyError).toHaveBeenCalledWith("sk-test", "provider/model");
+    expect(mocks.evaluateKeyPolicy).toHaveBeenCalledWith(expect.any(Object), "provider/model", { kind: "resolved", provider: "provider", model: "model" });
   });
 
   it("records a successful request even when the upstream omits usage", async () => {

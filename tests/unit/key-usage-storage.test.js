@@ -17,6 +17,7 @@ vi.mock("@/sse/services/auth.js", () => ({
   isValidApiKey: async () => true,
   getProviderCredentials: mocks.credentials,
   markAccountUnavailable: async () => ({ shouldFallback: false }),
+  clearAccountError: vi.fn(),
 }));
 vi.mock("open-sse/handlers/ttsCore.js", () => ({ handleTtsCore: mocks.speech }));
 

@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { getApiKeys, createApiKey, getApiKeyById, getBulkDailyUsage } from "@/lib/localDb";
 import { getConsistentMachineId } from "@/shared/utils/machineId";
 import { validateKeyAccessInput, validateLegacyAllowedModels } from "@/shared/utils/keyAccess.js";
+import { getApiKeyPeriodUsage } from "@/lib/db/index.js";
+import { keyLimitStatus, validateKeyLimitInput } from "@/shared/utils/keyLimits.js";
 
 export const dynamic = "force-dynamic";
 
@@ -9,6 +11,10 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   try {
     const keys = await getApiKeys();
+    for (const key of keys) {
+      const usage = key.limit ? await getApiKeyPeriodUsage(key.key, key.limit.reset) : null;
+      key.limitStatus = keyLimitStatus(key, usage);
+    }
     const dailyUsage = await getBulkDailyUsage();
     const keysWithUsage = keys.map((key) => {
       const usage = dailyUsage[key.key] || { requests: 0, cost: 0 };
@@ -57,12 +63,16 @@ export async function POST(request) {
       }
     }
 
+    const limits = validateKeyLimitInput(body);
+    if (!limits.ok) return NextResponse.json({ error: limits.error }, { status: 400 });
+
     // Always get machineId from server
     const machineId = await getConsistentMachineId();
     const apiKey = await createApiKey(name, machineId, {
       maxRequestsPerDay,
       maxSpendUsdPerDay,
       ...extra,
+      ...limits.value,
       ...(checkedAccess ? { access: checkedAccess.value } : {}),
     });
 
@@ -88,6 +98,8 @@ export async function POST(request) {
       maxSpendUsdPerDay: stored.maxSpendUsdPerDay,
       createdAt: stored.createdAt,
       lastUsedAt: stored.lastUsedAt,
+      note: stored.note,
+      limit: stored.limit,
     }, { status: 201 });
   } catch (error) {
     console.log("Error creating key:", error);

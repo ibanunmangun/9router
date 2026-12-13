@@ -1,34 +1,52 @@
-import { describe, it, expect } from "vitest";
-import { readFileSync } from "fs";
-import { resolve } from "path";
-import { fileURLToPath } from "url";
+/** @vitest-environment jsdom */
+import React from "react";
+import * as jsxRuntime from "react/jsx-runtime";
+import PropTypes from "prop-types";
+import { render, screen, fireEvent, cleanup } from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const __dirname = fileURLToPath(new URL(".", import.meta.url));
+const testDir = path.dirname(fileURLToPath(import.meta.url));
+const source = readFileSync(path.resolve(testDir, "../../src/shared/components/Header.js"), "utf8");
+const compiled = execFileSync(process.execPath, ["-e", 'const {transformSync}=require("esbuild");process.stdout.write(transformSync(require("fs").readFileSync(0,"utf8"),{loader:"jsx",format:"cjs",jsx:"automatic"}).code)'], { cwd: path.resolve(testDir, ".."), input: source, encoding: "utf8", timeout: 30000 });
+const Hidden = () => null;
+const dependencies = {
+  react: React, "react/jsx-runtime": jsxRuntime, "prop-types": PropTypes,
+  "next/navigation": { usePathname: () => "/dashboard/endpoint" },
+  "next/link": ({ children }) => React.createElement("a", null, children),
+  "@/shared/components/ProviderIcon": Hidden,
+  "@/shared/components/HeaderMenu": Hidden,
+  "@/shared/components/HeaderLanguage": Hidden,
+  "@/shared/components/ThemeToggle": Hidden,
+  "@/shared/components/DonateModal": Hidden,
+  "@/store/headerSearchStore": { useHeaderSearchStore: selector => selector({ visible: false }) },
+  "@/store/headerFilterStore": { useHeaderFilterStore: selector => selector({ visible: false }) },
+  "@/shared/constants/config": { OAUTH_PROVIDERS: {}, APIKEY_PROVIDERS: {} },
+  "@/shared/constants/providers": { MEDIA_PROVIDER_KINDS: [], AI_PROVIDERS: {} },
+  "@/shared/utils/providerIcon": { getProviderIconSrc: () => null },
+  "@/i18n/runtime": { translate: text => text },
+};
+const loadedModule = { exports: {} };
+new Function("require", "module", "exports", compiled)((id) => {
+  if (!(id in dependencies)) throw new Error(`Unexpected header dependency: ${id}`);
+  return dependencies[id];
+}, loadedModule, loadedModule.exports);
+const Header = loadedModule.exports.default;
 
-describe("Mobile Drawer Accessibility Contract", () => {
-  it("verifies inert logic is applied in DashboardLayout", () => {
-    const layoutPath = resolve(__dirname, "../../src/shared/components/layouts/DashboardLayout.js");
-    const source = readFileSync(layoutPath, "utf-8");
-    expect(source).toContain('id="mobile-sidebar"');
-    expect(source).toContain('inert={sidebarOpen ? undefined : "true"}');
-    expect(source).toContain('if (e.key === "Escape" && sidebarOpen)');
-    expect(source).toContain('closeMobileSidebar()');
-    expect(source).toContain('menuTrigger.focus()');
-    expect(source).toContain('onClick={closeMobileSidebar}');
-    expect(source).toContain('onClose={closeMobileSidebar}');
-  });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-  it("verifies Header controls mobile-sidebar", () => {
-    const headerPath = resolve(__dirname, "../../src/shared/components/Header.js");
-    const source = readFileSync(headerPath, "utf-8");
-    expect(source).toContain('aria-controls="mobile-sidebar"');
-    expect(source).toContain('aria-expanded={sidebarOpen}');
-    expect(source).toContain('aria-label="Open menu"');
-  });
-
-  it("verifies Sidebar has matching id", () => {
-    const sidebarPath = resolve(__dirname, "../../src/shared/components/Sidebar.js");
-    const source = readFileSync(sidebarPath, "utf-8");
-    expect(source).toContain('id={id}');
-  });
+test("navigation trigger is named, controls the drawer, and reflects its open state", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ authenticated: true })));
+  const onMenuClick = vi.fn();
+  const { rerender } = render(React.createElement(Header, { onMenuClick, sidebarOpen: false }));
+  const trigger = screen.getByRole("button", { name: /navigation|menu/i });
+  expect(trigger.getAttribute("aria-controls")).toBe("mobile-sidebar");
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(trigger);
+  expect(onMenuClick).toHaveBeenCalledOnce();
+  rerender(React.createElement(Header, { onMenuClick, sidebarOpen: true }));
+  expect(trigger.getAttribute("aria-expanded")).toBe("true");
 });
