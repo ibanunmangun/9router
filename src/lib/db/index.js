@@ -16,6 +16,7 @@ export {
   deleteProviderConnection, deleteProviderConnectionsByProvider,
   reorderProviderConnections, cleanupProviderConnections,
   extendConnectionModelLock, clearConnectionModelLockIfObserved, getObservedConnectionModelLock,
+  clearConnectionQuotaLocksIfObserved,
 } from "./repos/connectionsRepo.js";
 
 // Provider nodes
@@ -38,7 +39,7 @@ export {
 // API keys
 export {
   getApiKeys, getApiKeyById, getApiKeyByKey, createApiKey, updateApiKey, deleteApiKey, validateApiKey,
-  getApiKeyMetadata, touchApiKey,
+  getApiKeyMetadata, touchApiKey, getApiKeyPeriodUsage,
 } from "./repos/apiKeysRepo.js";
 
 // Combos
@@ -91,6 +92,8 @@ export async function exportDb() {
       id: r.id,
       key: r.key,
       name: r.name,
+      note: r.note || null,
+      limit: r.limitType && r.limitValue > 0 ? { type: r.limitType, value: r.limitValue, reset: r.limitReset || "never" } : null,
       machineId: r.machineId,
       isActive: r.isActive === 1,
       createdAt: r.createdAt,
@@ -179,7 +182,7 @@ export async function importDb(payload) {
       }
       const cols = keyAccessToColumns(access);
       db.run(
-        `INSERT OR REPLACE INTO apiKeys(id, key, name, machineId, isActive, allowedModels, blockedModels, allowedCombos, scopes, expiresAt, lastUsedAt, maxRequestsPerDay, maxSpendUsdPerDay, createdAt, accessRestricted, accessAllow) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR REPLACE INTO apiKeys(id, key, name, machineId, isActive, allowedModels, blockedModels, allowedCombos, scopes, expiresAt, lastUsedAt, maxRequestsPerDay, maxSpendUsdPerDay, createdAt, accessRestricted, accessAllow, note, limitType, limitValue, limitReset) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           k.id, k.key, k.name || null, k.machineId || null,
           k.isActive === false ? 0 : 1,
@@ -194,6 +197,10 @@ export async function importDb(payload) {
           k.createdAt || new Date().toISOString(),
           cols.accessRestricted,
           cols.accessAllow,
+          k.note || null,
+          k.limit?.type || null,
+          k.limit?.value ?? null,
+          k.limit?.reset || null,
         ]
       );
     }

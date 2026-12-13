@@ -1,10 +1,20 @@
-import { getProviderConnections, validateApiKey, updateProviderConnection, getSettings, getProxyPools, getApiKeyMetadata, touchApiKey, extendConnectionModelLock, clearConnectionModelLockIfObserved, getObservedConnectionModelLock } from "@/lib/localDb";
+import { getProviderConnections, validateApiKey, updateProviderConnection, getSettings, getProxyPools, getApiKeyMetadata, touchApiKey } from "@/lib/localDb";
 import { resolveConnectionProxyConfig, pickProxyPoolId } from "@/lib/network/connectionProxy";
-import { formatRetryAfter, checkFallbackError, isModelLockActive, buildModelLockUpdate, getEarliestModelLockUntil, MODEL_LOCK_ALL, ADAPTIVE_FAILURE_ACTION, classifyAdaptiveFailure } from "open-sse/services/accountFallback.js";
+import { formatRetryAfter, checkFallbackError, isModelLockActive, buildModelLockUpdate, getEarliestModelLockUntil, MODEL_LOCK_PREFIX } from "open-sse/services/accountFallback.js";
+import { MAX_RATE_LIMIT_COOLDOWN_MS } from "open-sse/config/errorConfig.js";
+import { getAzureDeploymentPool } from "open-sse/providers/azureDeployment.js";
 import { resolveProviderId, FREE_PROVIDERS } from "@/shared/constants/providers.js";
 import { modelPatternMatches } from "@/shared/utils/modelPermissions.js";
 import { getAntigravityQuotaCache, getAntigravityModelQuota } from "./antigravityQuota.js";
+import { recoverCodexRateLimitLocks } from "./codexQuotaRecovery.js";
+import { recoverClaudeRateLimitLocks } from "./claudeQuotaRecovery.js";
 import * as log from "../utils/logger.js";
+
+// Providers whose usage endpoint can prove an upstream rate limit was reset early.
+const RATE_LIMIT_RECOVERY = {
+  codex: recoverCodexRateLimitLocks,
+  claude: recoverClaudeRateLimitLocks,
+};
 
 // Mutex to prevent race conditions during account selection
 let selectionMutex = Promise.resolve();
@@ -36,14 +46,38 @@ function githubMonthlyResetMs(status, errorText, provider) {
  * @param {string} provider - Provider name
  * @param {Set<string>|string|null} excludeConnectionIds - Connection ID(s) to exclude (for retry with next account)
  * @param {string|null} model - Model name for per-model rate limit filtering
+ * @param {object} options - Optional connection selection constraints
+ * @param {string} [options.authType] - Require connections of the given authentication type
  */
 export async function getProviderCredentials(provider, excludeConnectionIds = null, model = null, options = {}) {
+  const credentials = await selectProviderCredentials(provider, excludeConnectionIds, model, options);
+  const providerId = resolveProviderId(provider);
+  const recoverRateLimitLocks = RATE_LIMIT_RECOVERY[providerId];
+  if (!recoverRateLimitLocks) return credentials;
+
+  // A Codex or Claude usage limit can be reset outside 9router (for example a
+  // reset credit/grant consumed in the vendor app). The model lock only stores
+  // the old reset deadline, so ask the live usage endpoint whether it still holds.
+  // While another account serves the request, probe the locked ones in the
+  // background (throttled per connection) so a reset is picked up without delay.
+  if (!credentials?.allRateLimited) {
+    recoverRateLimitLocks(providerId, model);
+    return credentials;
+  }
+
+  // Every account is locked: wait for the probe, then select again.
+  if (!await recoverRateLimitLocks(providerId, model)) return credentials;
+  return selectProviderCredentials(provider, excludeConnectionIds, model, options);
+}
+
+async function selectProviderCredentials(provider, excludeConnectionIds = null, model = null, options = {}) {
   // Normalize to Set for consistent handling
   const excludeSet = excludeConnectionIds instanceof Set
     ? excludeConnectionIds
     : (excludeConnectionIds ? new Set([excludeConnectionIds]) : new Set());
   const preferredConnectionId = options?.preferredConnectionId || null;
   const requestedModel = options?.requestedModel || model;
+  const requiredAuthType = options?.authType;
   // Acquire mutex to prevent race conditions
   const currentMutex = selectionMutex;
   let resolveMutex;
@@ -86,6 +120,7 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
     let connections = await getProviderConnections({ provider: providerId, isActive: true });
     const settings = await getSettings();
     connections = filterConnectionsForModel(providerId, connections, model, settings);
+    if (requiredAuthType) connections = connections.filter((connection) => connection.authType === requiredAuthType);
     log.debug("AUTH", `${provider} | total connections: ${connections.length}, excludeIds: ${excludeSet.size > 0 ? [...excludeSet].join(",") : "none"}, model: ${model || "any"}`);
 
     if (connections.length === 0) {
@@ -96,11 +131,19 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
     // Antigravity quota cache is lazy: only populated after that account returns 409/429.
     const isAntigravity = providerId === "antigravity";
     const antigravityQuotaCache = isAntigravity && model ? getAntigravityQuotaCache() : null;
+    const isAzureDeployment = providerId === "azure" && model;
+    const azurePoolOwnsModel = isAzureDeployment && connections.some((conn) =>
+      getAzureDeploymentPool(conn.providerSpecificData).includes(model));
 
     // Filter out model-locked, excluded, and Antigravity quota-exhausted connections.
     const availableConnections = connections.filter(c => {
       if (excludeSet.has(c.id)) return false;
       if (isModelLockActive(c, model)) return false;
+      if (isAzureDeployment) {
+        const data = c.providerSpecificData;
+        if (data?.deploymentMode === "pool" && !getAzureDeploymentPool(data).includes(model)) return false;
+        if (data?.deploymentMode !== "pool" && azurePoolOwnsModel && data?.deployment !== model) return false;
+      }
       const enabled = c.providerSpecificData?.enabledModels;
       if (providerId === "codex" && Array.isArray(enabled) && enabled.length && requestedModel && !enabled.includes(requestedModel)) return false;
       // Antigravity: skip if live quota exhausted for this model
@@ -271,13 +314,14 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
         ? Object.freeze({ poolId: resolvedProxy.proxyPoolId, scope: `${providerId}::${model || ""}`, version: Number.isInteger(resolvedProxy.observedFitnessVersion) ? resolvedProxy.observedFitnessVersion : 0 })
         : null,
       connectionId: connection.id,
+      // Eligible accounts left for this request. Executors use it to tell whether an
+      // in-stream overload can still fail over to another account.
+      availableAccountCount: preferredConnectionId ? 1 : availableConnections.length,
       // Include current status for optimization check
       testStatus: connection.testStatus,
       lastError: connection.lastError,
       // Pass full connection for clearAccountError to read modelLock_* keys
       _connection: connection,
-      _observedModelLock: getObservedConnectionModelLock(connection, model),
-      _observedModel: model,
     };
   } finally {
     if (resolveMutex) resolveMutex();
@@ -301,40 +345,30 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
   const backoffLevel = conn?.backoffLevel || 0;
 
   const githubResetAtMs = githubMonthlyResetMs(status, errorText, provider);
-  const classification = classifyAdaptiveFailure({ status, error: errorText, provider, model, resetsAtMs });
-  const action = githubResetAtMs ? ADAPTIVE_FAILURE_ACTION.ACCOUNT_QUOTA_LOCK : classification.action;
-  const expiresAtMs = githubResetAtMs || classification.expiresAtMs;
-
-  // Antigravity's live quota API (open-sse/services/usage/google.js via
-  // src/sse/services/antigravityQuota.js) always supplies an explicit,
-  // trustworthy resetsAtMs from a successful upstream quota fetch — this can
-  // arrive even when the raw error text doesn't match classifyAdaptiveFailure's
-  // quota regexes (e.g. a bare 409/429 with no "quota exceeded" wording). Treat
-  // that case as an explicit model-quota lock too, so the precise reset time is
-  // never dropped in favor of a generic transient backoff.
-  const isExplicitProviderReset = resetsAtMs && resetsAtMs > Date.now()
-    && action !== ADAPTIVE_FAILURE_ACTION.ACCOUNT_QUOTA_LOCK
-    && action !== ADAPTIVE_FAILURE_ACTION.MODEL_QUOTA_LOCK;
-
-  if (action === ADAPTIVE_FAILURE_ACTION.ACCOUNT_QUOTA_LOCK || action === ADAPTIVE_FAILURE_ACTION.MODEL_QUOTA_LOCK || isExplicitProviderReset) {
-    const lockModel = action === ADAPTIVE_FAILURE_ACTION.ACCOUNT_QUOTA_LOCK ? null : model;
-    const finalExpiresAtMs = isExplicitProviderReset ? resetsAtMs : expiresAtMs;
-    const lock = {
-      expiresAt: new Date(finalExpiresAtMs).toISOString(),
-      reason: classification.reason || "Quota limit",
-      source: classification.source,
-      classifiedAt: new Date().toISOString(),
-    };
-    await extendConnectionModelLock(connectionId, lockModel, lock);
-    const cooldownMs = Math.max(0, finalExpiresAtMs - Date.now());
-    return { shouldFallback: true, cooldownMs };
+  let shouldFallback, cooldownMs, newBackoffLevel;
+  if (githubResetAtMs) {
+    shouldFallback = true;
+    cooldownMs = githubResetAtMs - Date.now();
+    newBackoffLevel = 0;
+  } else if (resetsAtMs && resetsAtMs > Date.now()) {
+    shouldFallback = true;
+    const providerId = resolveProviderId(provider);
+    cooldownMs = providerId === "antigravity" || providerId === "claude"
+      ? resetsAtMs - Date.now()
+      : Math.min(resetsAtMs - Date.now(), MAX_RATE_LIMIT_COOLDOWN_MS);
+    newBackoffLevel = 0;
+  } else {
+    ({ shouldFallback, cooldownMs, newBackoffLevel } = checkFallbackError(status, errorText, backoffLevel, resolveProviderId(provider)));
   }
-
-  const { shouldFallback, cooldownMs, newBackoffLevel } = checkFallbackError(status, errorText, backoffLevel, resolveProviderId(provider));
   if (!shouldFallback) return { shouldFallback: false, cooldownMs: 0 };
-  const reason = typeof errorText === "string" ? errorText.slice(0, 100) : "Provider error";
+  const reason = typeof errorText === "string" ? errorText.slice(0, 200) : "Provider error";
+  const lockUpdate = buildModelLockUpdate(githubResetAtMs ? null : model, cooldownMs);
+  const [lockKey] = Object.keys(lockUpdate);
   await updateProviderConnection(connectionId, {
-    ...buildModelLockUpdate(model, cooldownMs),
+    ...lockUpdate,
+    [`${lockKey}Reason`]: null,
+    [`${lockKey}Source`]: null,
+    [`${lockKey}ClassifiedAt`]: null,
     testStatus: "unavailable",
     lastError: reason,
     errorCode: status,
@@ -356,14 +390,8 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
 export async function clearAccountError(connectionId, currentConnection, model = null) {
   if (!connectionId || connectionId === "noauth") return;
   const conn = currentConnection._connection || currentConnection;
-  const selectedModel = model ?? currentConnection._observedModel;
-  const observed = currentConnection._observedModelLock;
-  if (selectedModel && observed?.expiresAt && observed?.classifiedAt) {
-    await clearConnectionModelLockIfObserved(connectionId, selectedModel, observed);
-    return;
-  }
   const now = Date.now();
-  const allLockKeys = Object.keys(conn).filter(k => k.startsWith("modelLock_"));
+  const allLockKeys = Object.keys(conn).filter(k => k.startsWith(MODEL_LOCK_PREFIX) && !/(Reason|Source|ClassifiedAt)$/.test(k));
 
   if (!conn.testStatus && !conn.lastError && allLockKeys.length === 0) return;
 
@@ -384,7 +412,8 @@ export async function clearAccountError(connectionId, currentConnection, model =
     return expiry && new Date(expiry).getTime() > now;
   });
 
-  const clearObj = Object.fromEntries(keysToClear.map(k => [k, null]));
+  const clearObj = Object.fromEntries(keysToClear.flatMap(k =>
+    ["", "Reason", "Source", "ClassifiedAt"].map(suffix => [`${k}${suffix}`, null])));
 
   // Only reset error state if no active locks remain
   if (remainingActiveLocks.length === 0) {
@@ -399,6 +428,8 @@ export async function clearAccountError(connectionId, currentConnection, model =
 
   await updateProviderConnection(connectionId, clearObj);
 }
+
+export { releaseRateLimitFromUsage } from "./quotaRecovery.js";
 
 /**
  * Extract API key from request headers

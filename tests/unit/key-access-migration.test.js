@@ -98,7 +98,7 @@ describe("apiKeys access columns: upgrade from the previous schema", () => {
     const usageColumns = adapter.all(`PRAGMA table_info(usageHistory)`).map((c) => c.name);
     expect(usageColumns).toContain("requestId");
     const cols = adapter.all(`PRAGMA table_info(apiKeys)`).map((c) => c.name);
-    expect(cols).toEqual(expect.arrayContaining(["accessRestricted", "accessAllow"]));
+    expect(cols).toEqual(expect.arrayContaining(["accessRestricted", "accessAllow", "note"]));
 
     const keys = await db.getApiKeys();
     expect(keys.map((k) => [k.id, k.name, k.isActive, k.access])).toEqual([
@@ -108,9 +108,10 @@ describe("apiKeys access columns: upgrade from the previous schema", () => {
     expect(await db.validateApiKey("sk-legacy-one")).toBe(true);
     expect((await db.getApiKeyByKey("sk-legacy-one")).access.restricted).toBe(false);
 
-    // The schema bump took the pre-change safety backup (schema.js SCHEMA_VERSION is 6).
+    // The schema bump took the pre-change safety backup.
+    const { SCHEMA_VERSION } = await import("@/lib/db/schema.js");
     const backups = fs.readdirSync(path.join(tempDir, "db", "backups"));
-    expect(backups.some((d) => d.startsWith("schema-1-to-6"))).toBe(true);
+    expect(backups.some((d) => d.startsWith(`schema-1-to-${SCHEMA_VERSION}`))).toBe(true);
   });
 
   it("keeps identical-looking distinct requests and deduplicates a genuine repeated request id", async () => {
@@ -210,15 +211,43 @@ describe("apiKeys access columns: upgrade from the previous schema", () => {
     expect((await db.getApiKeyById(created.id)).access).toEqual({ restricted: false, allow: [] });
   });
 
+  it("persists a note supplied when creating a key", async () => {
+    writeLegacyDb(tempDir);
+    const { db } = await boot();
+    const created = await db.createApiKey("annotated", "machine-1", { note: "shared account" });
+
+    expect(created.note).toBe("shared account");
+    expect((await db.getApiKeyById(created.id)).note).toBe("shared account");
+  });
+
+  it("persists period limits alongside legacy policy and daily limits", async () => {
+    writeLegacyDb(tempDir);
+    const { db } = await boot();
+    const limit = { type: "tokens", value: 1000, reset: "weekly" };
+    const created = await db.createApiKey("combined", "machine-1", {
+      allowedModels: ["kr/*"], maxRequestsPerDay: 5, limit,
+      expiresAt: "2030-01-01T00:00:00.000Z",
+    });
+    const updated = await db.updateApiKey(created.id, { note: "shared account" });
+    expect(updated).toMatchObject({
+      access: { restricted: true, allow: ["kr/*"] },
+      allowedModels: ["kr/*"], maxRequestsPerDay: 5, limit,
+      expiresAt: "2030-01-01T00:00:00.000Z", note: "shared account",
+    });
+  });
+
   it("export/import round-trips access; a backup without access restores unrestricted; malformed access is refused", async () => {
     writeLegacyDb(tempDir);
     const { db } = await boot();
-    await db.updateApiKey("k1", { access: { restricted: true, allow: ["Main"] } });
+    const limit = { type: "usd", value: 20, reset: "monthly" };
+    await db.updateApiKey("k1", { access: { restricted: true, allow: ["Main"] }, note: "backup note", limit, maxRequestsPerDay: 4 });
     const dump = await db.exportDb();
     expect(dump.apiKeys.find((k) => k.id === "k1").access).toEqual({ restricted: true, allow: ["Main"] });
 
     await db.importDb(dump);
-    expect((await db.getApiKeyById("k1")).access).toEqual({ restricted: true, allow: ["Main"] });
+    expect(await db.getApiKeyById("k1")).toMatchObject({
+      access: { restricted: true, allow: ["Main"] }, note: "backup note", limit, maxRequestsPerDay: 4,
+    });
 
     const legacy = { ...dump, apiKeys: dump.apiKeys.map(({ access, ...rest }) => rest) };
     await db.importDb(legacy);

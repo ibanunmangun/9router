@@ -3,6 +3,7 @@ import { restoreToolNames } from "../../utils/opencodeFingerprint.js";
 import { createOpenCodeToolResponseGuard } from "../../utils/opencodeToolResponseGuard.js";
 import { createErrorResult, createGuardErrorResult } from "../../utils/error.js";
 import { HTTP_STATUS } from "../../config/runtimeConfig.js";
+import { ResponsesJsonIdleTimeoutError } from "../../utils/responsesJsonIdleTimeout.js";
 import { FORMATS } from "../../translator/formats.js";
 import { openAICompletionToClaudeMessage } from "../../translator/concerns/claudeMessage.js";
 import { PROVIDERS } from "../../config/providers.js";
@@ -348,6 +349,10 @@ export async function handleForcedSSEToJson({ providerResponse, sourceFormat, ta
     } catch (err) {
       if (String(err?.code || "").startsWith("upstream_")) return createGuardErrorResult(err.code);
       console.error("[ChatCore] Responses API SSE→JSON failed:", err);
+      if (err instanceof ResponsesJsonIdleTimeoutError) {
+        appendLog({ status: `FAILED ${HTTP_STATUS.GATEWAY_TIMEOUT}` });
+        return createErrorResult(HTTP_STATUS.GATEWAY_TIMEOUT, err.message);
+      }
       return createErrorResult(HTTP_STATUS.BAD_GATEWAY, "Failed to convert streaming response to JSON");
     }
   }

@@ -48,11 +48,11 @@ describe("GitHub monthly usage exhaustion", () => {
         "claude-fable-5",
       );
 
-      expect(dbMocks.extendConnectionModelLock).toHaveBeenCalledWith(
+      expect(dbMocks.updateProviderConnection).toHaveBeenCalledWith(
         "github-a",
-        null,
-        expect.objectContaining({ expiresAt: "2026-09-01T00:00:00.000Z" }),
+        expect.objectContaining({ modelLock___all: "2026-09-01T00:00:00.000Z", testStatus: "unavailable", errorCode: 402, backoffLevel: 0 }),
       );
+      expect(dbMocks.extendConnectionModelLock).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }

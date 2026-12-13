@@ -52,6 +52,28 @@ describe("strict pool keeps strictProxy when the pool is unusable (#4333)", () =
     const cfg = await resolveConnectionProxyConfig({});
     expect(cfg.strictProxy).toBe(false);
   });
+
+  it("refuses direct egress after proxy resolution fails", async () => {
+    getProxyPoolById.mockRejectedValueOnce(new Error("proxy pool lookup failed"));
+    const cfg = await resolveConnectionProxyConfig({ proxyPoolId: "p4" });
+    const originalFetch = globalThis.fetch;
+    const directFetch = vi.fn();
+    globalThis.fetch = directFetch;
+
+    try {
+      await expect(proxyAwareFetch("https://api.example.com/v1/chat", {}, cfg)).rejects.toThrow(/strictProxy/);
+      expect(directFetch).not.toHaveBeenCalled();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    expect(cfg).toMatchObject({
+      source: "error",
+      connectionProxyEnabled: true,
+      noFitPool: true,
+      strictProxy: true,
+    });
+  });
 });
 
 describe("strictProxy refuses a direct connection (#4333)", () => {

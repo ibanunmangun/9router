@@ -40,11 +40,13 @@ function getCodexRateLimitBody(snapshot) {
 }
 
 function formatCodexWindow(window) {
-  const used = Math.max(0, Math.min(100, toFiniteNumber(window?.used_percent ?? window?.percent_used, 0)));
+  const used = window?.used_percent ?? window?.percent_used;
+  if (typeof used !== "number" || !Number.isFinite(used)) return null;
+  const clampedUsed = Math.max(0, Math.min(100, used));
   return {
-    used,
+    used: clampedUsed,
     total: 100,
-    remaining: Math.max(0, 100 - used),
+    remaining: Math.max(0, 100 - clampedUsed),
     resetAt: parseResetTime(window?.reset_at ?? window?.resets_at ?? window?.resetAt ?? null),
     unlimited: false,
   };
@@ -58,12 +60,14 @@ function appendCodexQuotaWindows(quotas, prefix, snapshot) {
   const secondary = rateLimit.secondary_window || rateLimit.secondary || snapshot.secondary_window || snapshot.secondary;
   let added = false;
 
-  if (primary) {
-    quotas[prefix ? `${prefix}_session` : "session"] = formatCodexWindow(primary);
+  const primaryQuota = formatCodexWindow(primary);
+  if (primaryQuota) {
+    quotas[prefix ? `${prefix}_session` : "session"] = primaryQuota;
     added = true;
   }
-  if (secondary) {
-    quotas[prefix ? `${prefix}_weekly` : "weekly"] = formatCodexWindow(secondary);
+  const secondaryQuota = formatCodexWindow(secondary);
+  if (secondaryQuota) {
+    quotas[prefix ? `${prefix}_weekly` : "weekly"] = secondaryQuota;
     added = true;
   }
 
@@ -129,11 +133,14 @@ export async function getCodexUsage(accessToken, proxyOptions = null) {
     appendCodexQuotaWindows(quotas, "review", reviewRateLimit);
     appendCodexQuotaWindows(quotas, "spark", sparkRateLimit);
 
+    const normalLimitReached = getCodexRateLimitBody(normalRateLimit)?.limit_reached;
+    const reviewLimitReached = getCodexRateLimitBody(reviewRateLimit)?.limit_reached;
+    const sparkLimitReached = getCodexRateLimitBody(sparkRateLimit)?.limit_reached;
     return {
       plan: data.plan_type || data.summary?.plan || "unknown",
-      limitReached: getCodexRateLimitBody(normalRateLimit)?.limit_reached || false,
-      reviewLimitReached: getCodexRateLimitBody(reviewRateLimit)?.limit_reached || false,
-      sparkLimitReached: getCodexRateLimitBody(sparkRateLimit)?.limit_reached || false,
+      ...(typeof normalLimitReached === "boolean" ? { limitReached: normalLimitReached } : {}),
+      ...(typeof reviewLimitReached === "boolean" ? { reviewLimitReached } : {}),
+      ...(typeof sparkLimitReached === "boolean" ? { sparkLimitReached } : {}),
       resetCredits: { availableCount: availableResetCredits },
       quotas,
     };

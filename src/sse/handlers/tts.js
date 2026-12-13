@@ -1,6 +1,6 @@
 import {
   extractApiKey, isValidApiKey,
-  getProviderCredentials, markAccountUnavailable,
+  getProviderCredentials, markAccountUnavailable, clearAccountError,
 } from "../services/auth.js";
 import { getSettings } from "@/lib/localDb";
 import { getModelInfo, getComboModels } from "../services/model.js";
@@ -96,6 +96,7 @@ async function handleSingleModelTts(body, modelStr, responseFormat, language, st
   while (true) {
     const credentials = await getProviderCredentials(provider, excludeConnectionIds, model, {
       preferredConnectionId: options.preferredConnectionId,
+      ...(provider === "xai" ? { authType: "apikey" } : {}),
     });
 
     if (!credentials || credentials.allRateLimited) {
@@ -117,11 +118,12 @@ async function handleSingleModelTts(body, modelStr, responseFormat, language, st
 
     log.info("AUTH", `\x1b[32mUsing ${provider} account: ${credentials.connectionName}\x1b[0m`);
 
-    const result = await handleTtsCore({ provider, model, input: body.input, credentials, responseFormat, language, style });
+    const result = await handleTtsCore({ provider, model, input: body.input, credentials, responseFormat, language, style, options: body });
 
     if (result.success) {
       const usageError = await recordKeyedUsage(options.request, options.keyAccess, { provider, model, connectionId: credentials.connectionId, endpoint: options.endpoint, tokens: {} });
       if (usageError) return usageError;
+      await clearAccountError(credentials.connectionId, credentials, model);
       return result.response;
     }
 

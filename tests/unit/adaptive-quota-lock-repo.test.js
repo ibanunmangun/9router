@@ -22,6 +22,7 @@ async function repo(adapter) {
 
 afterEach(() => {
   vi.doUnmock("@/lib/db/driver.js");
+  vi.doUnmock("@/lib/localDb");
   vi.resetModules();
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -117,5 +118,75 @@ describe("adaptive quota locks", () => {
     const reopened = await createSqlJsAdapter(file);
     expect((await (await repo(reopened)).getProviderConnectionById("c1"))["modelLock_model-a"]).toBe(long.expiresAt);
     reopened.close();
+  });
+
+  it("preserves newer and unrelated locks when usage finishes after a concurrent quota write", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "quota-recovery-")); dirs.push(dir);
+    const adapter = await adapters[1][1](path.join(dir, "data.sqlite")); seed(adapter);
+    const locks = await repo(adapter);
+    const first = { expiresAt: "2099-01-01T00:00:00.000Z", reason: "quota", source: "target_response", classifiedAt: "2026-12-01T00:00:00.000Z" };
+    await locks.updateProviderConnection("c1", { provider: "claude", errorCode: 429, lastError: "quota", lastErrorAt: first.classifiedAt, testStatus: "unavailable" });
+    await locks.extendConnectionModelLock("c1", "claude-sonnet", first);
+    await locks.extendConnectionModelLock("c1", "claude-opus", first);
+    const observed = await locks.getProviderConnectionById("c1");
+    vi.doMock("@/lib/localDb", () => locks);
+    const { releaseRateLimitFromUsage } = await import("@/sse/services/quotaRecovery.js");
+    await locks.extendConnectionModelLock("c1", "claude-sonnet", first);
+    await locks.extendConnectionModelLock("c1", null, first);
+
+    expect(await releaseRateLimitFromUsage("c1", {
+      plan: "Claude Code", quotas: { "session (5h)": { used: 10 }, "weekly (7d)": { used: 20 } },
+    }, observed)).toBe(true);
+
+    const current = await locks.getProviderConnectionById("c1");
+    expect(current).toMatchObject({ "modelLock_claude-sonnet": first.expiresAt });
+    expect(current["modelLock_claude-opus"]).toBeUndefined();
+    expect(current["modelLock___all"]).toBe(first.expiresAt);
+    expect(current.errorCode).toBe(429);
+    expect(current.testStatus).toBe("unavailable");
+    adapter.close();
+  });
+
+  it("clears matching legacy locks and their stale health state atomically", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "quota-legacy-")); dirs.push(dir);
+    const adapter = await adapters[1][1](path.join(dir, "data.sqlite")); seed(adapter);
+    const locks = await repo(adapter);
+    await locks.updateProviderConnection("c1", { modelLock_model: "2099-01-01T00:00:00.000Z", errorCode: 429, lastError: "limited", lastErrorAt: "2026-12-01T00:00:00.000Z", testStatus: "unavailable" });
+    const observed = await locks.getProviderConnectionById("c1");
+
+    expect(await locks.clearConnectionQuotaLocksIfObserved("c1", observed, ["model"])).toBe(true);
+
+    expect(await locks.getProviderConnectionById("c1")).toMatchObject({ testStatus: "active", errorCode: null, apiKey: "preserved" });
+    expect((await locks.getProviderConnectionById("c1"))["modelLock_model"]).toBeUndefined();
+    adapter.close();
+  });
+
+  it("preserves a newer credential error and its locks when a quota probe finishes", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "quota-auth-error-")); dirs.push(dir);
+    const adapter = await adapters[1][1](path.join(dir, "data.sqlite")); seed(adapter);
+    const locks = await repo(adapter);
+    await locks.extendConnectionModelLock("c1", "model", { expiresAt: "2099-01-01T00:00:00.000Z", reason: "quota", source: "target_response", classifiedAt: "2026-12-01T00:00:00.000Z" });
+    const observed = await locks.getProviderConnectionById("c1");
+    await locks.updateProviderConnection("c1", { errorCode: 401, lastError: "expired token", testStatus: "unavailable" });
+
+    expect(await locks.clearConnectionQuotaLocksIfObserved("c1", observed, ["model"])).toBe(false);
+
+    expect(await locks.getProviderConnectionById("c1")).toMatchObject({ errorCode: 401, lastError: "expired token", testStatus: "unavailable" });
+    expect((await locks.getProviderConnectionById("c1"))["modelLock_model"]).toBe("2099-01-01T00:00:00.000Z");
+    adapter.close();
+  });
+
+  it("preserves a fresh legacy 429 that landed after the usage snapshot", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "quota-new-429-")); dirs.push(dir);
+    const adapter = await adapters[1][1](path.join(dir, "data.sqlite")); seed(adapter);
+    const locks = await repo(adapter);
+    await locks.updateProviderConnection("c1", { modelLock_model: "2099-01-01T00:00:00.000Z", errorCode: 429, lastErrorAt: "2026-12-01T00:00:00.000Z" });
+    const observed = await locks.getProviderConnectionById("c1");
+    await locks.updateProviderConnection("c1", { lastErrorAt: "2026-12-01T00:00:01.000Z" });
+
+    expect(await locks.clearConnectionQuotaLocksIfObserved("c1", observed, ["model"])).toBe(false);
+
+    expect(await locks.getProviderConnectionById("c1")).toMatchObject({ modelLock_model: "2099-01-01T00:00:00.000Z", errorCode: 429, lastErrorAt: "2026-12-01T00:00:01.000Z" });
+    adapter.close();
   });
 });

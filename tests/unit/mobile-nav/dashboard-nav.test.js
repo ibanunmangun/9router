@@ -1,37 +1,44 @@
-import { describe, it, expect } from "vitest";
-import fs from "fs";
-import path from "path";
-import { fileURLToPath } from "url";
+/** @vitest-environment jsdom */
+import React from "react";
+import * as jsxRuntime from "react/jsx-runtime";
+import { render, screen, fireEvent, cleanup } from "@testing-library/react";
+import { afterEach, expect, test } from "vitest";
+import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const __dirname = fileURLToPath(new URL(".", import.meta.url));
+const testDir = path.dirname(fileURLToPath(import.meta.url));
+const source = readFileSync(path.resolve(testDir, "../../../src/shared/components/layouts/DashboardLayout.js"), "utf8");
+const compiled = execFileSync(process.execPath, ["-e", 'const {transformSync}=require("esbuild");process.stdout.write(transformSync(require("fs").readFileSync(0,"utf8"),{loader:"jsx",format:"cjs",jsx:"automatic"}).code)'], { cwd: path.resolve(testDir, "../.."), input: source, encoding: "utf8", timeout: 30000 });
+const dependencies = {
+  react: React, "react/jsx-runtime": jsxRuntime,
+  "next/navigation": { usePathname: () => "/dashboard/endpoint" },
+  "@/store/notificationStore": { useNotificationStore: selector => selector({ notifications: [], removeNotification: () => {} }) },
+  "../Header": ({ onMenuClick, sidebarOpen }) => React.createElement("button", { onClick: onMenuClick, "aria-controls": "mobile-sidebar", "aria-expanded": sidebarOpen }, "Navigation"),
+  "../Sidebar": () => React.createElement("a", { href: "/dashboard" }, "Dashboard"),
+};
+const loadedModule = { exports: {} };
+new Function("require", "module", "exports", compiled)((id) => {
+  if (!(id in dependencies)) throw new Error(`Unexpected layout dependency: ${id}`);
+  return dependencies[id];
+}, loadedModule, loadedModule.exports);
+const DashboardLayout = loadedModule.exports.default;
 
-describe("DashboardLayout mobile navigation component classes", () => {
-  it("does not hardcode 'transform' utility that breaks Tailwind 4 dynamic classes", () => {
-    // Read the actual production code of DashboardLayout
-    const layoutPath = path.resolve(__dirname, "../../../src/shared/components/layouts/DashboardLayout.js");
-    const layoutCode = fs.readFileSync(layoutPath, "utf-8");
+afterEach(cleanup);
 
-    // The component should map translate-x-0 and -translate-x-full based on state
-    expect(layoutCode).toContain("sidebarOpen ? \"translate-x-0\" : \"-translate-x-full\"");
-    
-    // We expect the drawer container to not have the literal `transform` class anymore,
-    // because in Tailwind 4 `transform` is no longer needed to enable transforms,
-    // and specifying it statically was interfering with dynamic variable assignment 
-    // for `translate-x` updates in this project.
-    
-    // Find the class string block defining the mobile sidebar wrapper
-    const sidebarMatch = layoutCode.match(/className=\{`fixed inset-y-0 left-0 z-50[^`]+`\}/);
-    expect(sidebarMatch).toBeTruthy();
-    
-    const classNameString = sidebarMatch[0];
-    
-    // Must contain the expected positioning and transition logic
-    expect(classNameString).toContain("lg:hidden");
-    expect(classNameString).toContain("transition-transform");
-    
-    // Crucially: MUST NOT contain the 'transform' keyword, but allows transition-transform
-    // We replace 'transition-transform' with empty string first to avoid matching it
-    const classNamesWithoutTransition = classNameString.replace(/transition-transform/g, '');
-    expect(classNamesWithoutTransition).not.toMatch(/\btransform\b/);
-  });
+test("drawer excludes hidden links and opens and closes with navigation and Escape", () => {
+  render(React.createElement(DashboardLayout, null, "Page content"));
+  const trigger = screen.getByRole("button", { name: "Navigation" });
+  const drawer = document.getElementById(trigger.getAttribute("aria-controls"));
+  const closedClasses = drawer.className;
+  expect(drawer.hasAttribute("inert")).toBe(true);
+  fireEvent.click(trigger);
+  expect(drawer.hasAttribute("inert")).toBe(false);
+  expect(drawer.className).not.toBe(closedClasses);
+  expect(document.documentElement.classList.contains("lg-sidebar-open")).toBe(true);
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(drawer.hasAttribute("inert")).toBe(true);
+  expect(drawer.className).toBe(closedClasses);
+  expect(document.documentElement.classList.contains("lg-sidebar-open")).toBe(false);
 });

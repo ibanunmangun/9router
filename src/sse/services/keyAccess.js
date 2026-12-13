@@ -24,7 +24,8 @@
 // The check runs before any credential lookup, so a denied request never
 // touches a provider account.
 import { randomUUID } from "node:crypto";
-import { getApiKeyByKey, touchApiKey } from "@/lib/db/repos/apiKeysRepo.js";
+import { getApiKeyByKey, touchApiKey, getApiKeyPeriodUsage } from "@/lib/db/repos/apiKeysRepo.js";
+import { isKeyExpired, keyLimitStatus, formatLimitAmount } from "@/shared/utils/keyLimits.js";
 import { getCombos } from "@/lib/db/repos/combosRepo.js";
 import { getModelInfo, getComboModels } from "./model.js";
 import { resolveProviderId } from "@/shared/constants/providers.js";
@@ -69,6 +70,7 @@ function isAllowedModel(sets, provider, model) {
 
 export async function enforceKeyPolicy(ctx) {
   if (!ctx) return null;
+  if (ctx.denied) return ctx.denied;
   if (ctx.expiresAt && new Date(ctx.expiresAt).getTime() <= Date.now()) {
     return errorResponse(HTTP_STATUS.UNAUTHORIZED, "API key has expired");
   }
@@ -126,6 +128,41 @@ export function extractClientApiKey(request) {
   }
 }
 
+// OpenAI-compatible error body that Anthropic SDKs also parse (`type: "error"`).
+function keyLimitResponse(status, type, code, message, retryAfterSec) {
+  const headers = { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*", "x-should-retry": "false" };
+  if (retryAfterSec) headers["retry-after"] = String(retryAfterSec);
+  return new Response(JSON.stringify({ type: "error", error: { type, code, message } }), { status, headers });
+}
+
+/** 401 when the key is expired, 429 when it is over its limit, else null. */
+export async function checkKeyLimits(record, now = new Date()) {
+  const name = record.name || record.id;
+  if (isKeyExpired(record, now)) {
+    log.warn("AUTH", `key-limits: key "${name}" expired at ${record.expiresAt}`);
+    return keyLimitResponse(HTTP_STATUS.UNAUTHORIZED, "authentication_error", "key_expired",
+      `API key "${name}" expired at ${record.expiresAt}.`);
+  }
+  if (!record.limit) return null;
+  let usage;
+  try {
+    usage = await getApiKeyPeriodUsage(record.key, record.limit.reset, now);
+  } catch (error) {
+    log.error("AUTH", `Failed to check period key usage: ${error.message}`);
+    return errorResponse(HTTP_STATUS.SERVICE_UNAVAILABLE, "Unable to verify API key usage limit");
+  }
+  const status = keyLimitStatus(record, usage, now);
+  if (!status.blocked) return null;
+  const { type, value, reset } = record.limit;
+  const period = reset === "never" ? "total" : reset;
+  const used = formatLimitAmount(type, status.used);
+  log.warn("AUTH", `key-limits: key "${name}" used ${used} of its ${period} limit ${formatLimitAmount(type, value)}`);
+  const tail = status.resetsAt ? ` Resets at ${status.resetsAt}.` : " Raise the limit in the dashboard to continue.";
+  const retryAfterSec = status.resetsAt ? Math.max(1, Math.ceil((new Date(status.resetsAt) - now) / 1000)) : null;
+  return keyLimitResponse(HTTP_STATUS.RATE_LIMITED, "rate_limit_error", "quota_exceeded",
+    `API key "${name}" reached its ${period} limit of ${formatLimitAmount(type, value)} (${used} used).${tail}`, retryAfterSec);
+}
+
 /**
  * Access context for a known key, including unrestricted keys; null when no
  * known key is presented. Authentication remains the middleware's responsibility.
@@ -164,6 +201,7 @@ export async function getKeyAccessContext(request) {
     expiresAt: record.expiresAt,
     maxRequestsPerDay: record.maxRequestsPerDay,
     maxSpendUsdPerDay: record.maxSpendUsdPerDay,
+    denied: await checkKeyLimits(record),
     _sets: null,
   };
   requestContexts.set(request, ctx);
@@ -218,7 +256,9 @@ export function keyAccessDeniedResponse(ctx, requested) {
  * @returns {Promise<Response|null>} a 403 Response, or null when allowed.
  */
 export async function enforceKeyAccess(ctx, requested) {
-  if (!ctx?.restricted) return null;
+  if (!ctx) return null;
+  if (ctx.denied) return ctx.denied;
+  if (!ctx.restricted) return null;
   if (typeof requested !== "string" || !requested) return keyAccessDeniedResponse(ctx, String(requested ?? ""));
   const sets = await getAllowSets(ctx);
   const comboModels = await getComboModels(requested);
@@ -235,7 +275,9 @@ export async function enforceKeyAccess(ctx, requested) {
  * an unverifiable target is not an allowed one.
  */
 export async function enforceKeyAccessResolved(ctx, requested, provider, model) {
-  if (!ctx?.restricted) return null;
+  if (!ctx) return null;
+  if (ctx.denied) return ctx.denied;
+  if (!ctx.restricted) return null;
   const label = requested || (provider ? `${provider}/${model ?? ""}` : "");
   if (!provider || !model) return keyAccessDeniedResponse(ctx, label);
   const sets = await getAllowSets(ctx);
@@ -247,7 +289,9 @@ export async function enforceKeyAccessResolved(ctx, requested, provider, model) 
  * @param {string[]|null} comboModels - routing's own combo resolution for `requested`
  */
 export async function enforceKeyAccessProvider(ctx, requested, comboModels) {
-  if (!ctx?.restricted) return null;
+  if (!ctx) return null;
+  if (ctx.denied) return ctx.denied;
+  if (!ctx.restricted) return null;
   if (typeof requested !== "string" || !requested) return keyAccessDeniedResponse(ctx, String(requested ?? ""));
   const sets = await getAllowSets(ctx);
   const provider = lower(resolveProviderId(lower(requested)));

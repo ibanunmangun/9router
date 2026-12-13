@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   getProviderConnectionById: vi.fn(),
@@ -26,7 +26,10 @@ describe("provider models route", () => {
     vi.clearAllMocks();
   });
 
-  it.each(["glm", "minimax"])("returns the registered static catalog for an active %s connection without credentials", async (provider) => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each(["glm", "minimax"])("returns the registered catalog without exposing %s credentials", async (provider) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 401 })));
     const connectionId = `${provider}-connection`;
     mocks.getProviderConnectionById.mockResolvedValue({
       id: connectionId,
@@ -47,7 +50,7 @@ describe("provider models route", () => {
     expect(body).toMatchObject({
       provider,
       connectionId,
-      source: "local_catalog",
+      ...(provider === "glm" ? { source: "local_catalog" } : { warning: expect.any(String) }),
     });
     expect(body.models.length).toBeGreaterThan(0);
     expect(body.models).toEqual(expect.arrayContaining([
@@ -102,7 +105,7 @@ describe("provider models route", () => {
       models: [{ id: "live-model", name: "Live Model" }],
     });
     expect(fetchMock).toHaveBeenCalledWith(
-      "https://cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels",
+      "https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels",
       expect.objectContaining({
         method: "POST",
         headers: expect.objectContaining({

@@ -179,3 +179,13 @@
 - Cleaned up genuinely disposable scratch files that had no retention rule attached (build log, SFTP batch file, SFTP transfer log, the one-off rollback-tagging helper script) from homelab `/tmp`, nulla-lab `/tmp`, and the Windows workstation's `opencode` temp dir. Deliberately left the release `.tar`/`.sha256` archives in place on both homelab and nulla-lab — the deployment runbook explicitly says retain those until the deployment is accepted and prescribes no removal command, so removing them would have been following my own cleanup instinct over the documented safety rule.
 - Final state: `master` (local, origin) = `429c0cb7`; production and dev both still running commit `8fdc8893` (unchanged by this addendum — only docs/branches moved, no new deploy); fork release `fork-v0.5.105` still correctly points at `8fdc8893`.
 
+## 2026-12-13 - Upstream v0.6.1 trial verification
+
+- Merged the upstream update while retaining the fork's access controls, account selection, and quota display choices. Lock routing follows the upstream approach while preserving existing saved lock data.
+- Replaced brittle interface checks with interaction tests. Browser checks found and fixed squeezed API key text on narrow screens; navigation, Escape, and focus return were verified at mobile widths. Key rows fit at 320, 390, and 1440 pixels.
+- With Nulla's explicit exception because homelab was offline, built and tested the isolated candidate on the VPS. Final CI-mode regression comparison passed: 5,835 tests passed, 32 known failures, 96 pending. Two existing suite-load problems remain: the external cloud module is absent and the NVIDIA parameter file contains no suite.
+- Final image build passed. Focused lint passed for the changed tests and sidebar; the endpoint page still has five pre-existing hook errors and two warnings outside the layout change. LSP was unavailable and its installation had previously been declined.
+- Replaced only the unused upstream trial at Nulla's request, preserving its data volume and retaining its old containers and a data backup. Production container identity remained unchanged. Trial health returned 200; production was not redeployed.
+- Synced regenerated lockfiles back to the local checkout. Runtime source parity was checked against the VPS candidate; new-provider snapshot additions were reviewed and the final test run used CI mode to prevent automatic snapshot writes.
+- No fork release tag or master merge was performed. QA captures, scripts, archives, and trial backups are excluded from the commit and Docker build context.
+

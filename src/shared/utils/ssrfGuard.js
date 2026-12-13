@@ -238,6 +238,18 @@ function pinnedDispatcher(addresses) {
   });
 }
 
+// True when the URL's origin is one the caller vouches for (an admin/deployment
+// configured endpoint, e.g. a self-hosted SearXNG on loopback or a private
+// Docker network). Such origins skip the public-only rule; nothing else does.
+function isTrustedOrigin(rawUrl, trustedOrigins) {
+  if (!trustedOrigins.length) return false;
+  try {
+    return trustedOrigins.includes(new URL(rawUrl).origin);
+  } catch {
+    return false;
+  }
+}
+
 // fetch() with SSRF-safe manual redirect handling: each hop's target is
 // re-resolved and re-validated before being followed, so a validated public
 // URL can't 30x its way to an internal target. Bounded to maxRedirects hops
@@ -245,10 +257,13 @@ function pinnedDispatcher(addresses) {
 // never let it auto-follow). When the target host resolves via DNS (as opposed
 // to being a literal IP), the connection is pinned to the exact addresses that
 // were just validated, closing the DNS-rebinding TOCTOU described above.
-export async function fetchPublic(url, init = {}, { maxRedirects = 5 } = {}) {
+// trustedOrigins exempts deployment-configured endpoints (which may be internal)
+// from the public-only rule; every other hop — including a redirect out of a
+// trusted origin — still goes through the full guard.
+export async function fetchPublic(url, init = {}, { maxRedirects = 5, trustedOrigins = [] } = {}) {
   let currentUrl = url;
   for (let hop = 0; ; hop++) {
-    const addresses = await resolvePublicAddresses(currentUrl);
+    const addresses = isTrustedOrigin(currentUrl, trustedOrigins) ? [] : await resolvePublicAddresses(currentUrl);
     const dispatcher = addresses.length ? pinnedDispatcher(addresses) : undefined;
     const res = await fetch(currentUrl, { ...init, redirect: "manual", ...(dispatcher ? { dispatcher } : {}) });
     const isRedirect = res.status >= 300 && res.status < 400;

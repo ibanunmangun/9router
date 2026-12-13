@@ -787,7 +787,7 @@ export function createSSEStream(options = {}) {
           if (isResponsesStream && openAIResponsesStreamSeen && !openAIResponsesTerminalSeen) {
             emitIncompleteResponsesFailure(controller);
           }
-          const isGeminiFamily = provider === "antigravity" || provider === "gemini" || provider === "vertex";
+          const isGeminiFamily = provider === "antigravity" || provider === "gemini" || provider === "vertex" || provider === "google-ai-plan";
           if (!streamDoneSent && !isGeminiFamily) {
             queueGuardedOutput(controller, "data: [DONE]\n\n");
             markDoneSent();

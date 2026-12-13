@@ -5,6 +5,7 @@ export {
   getProviderConnections, getProviderConnectionById,
   createProviderConnection, updateProviderConnection,
   extendConnectionModelLock, clearConnectionModelLockIfObserved, getObservedConnectionModelLock,
+  clearConnectionQuotaLocksIfObserved,
   deleteProviderConnection, deleteProviderConnectionsByProvider,
   reorderProviderConnections, cleanupProviderConnections,
   getProviderNodes, getProviderNodeById,

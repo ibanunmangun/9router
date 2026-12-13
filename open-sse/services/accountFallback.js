@@ -181,7 +181,7 @@ export function getEarliestModelLockUntil(connection) {
   let earliest = null;
   const now = Date.now();
   for (const [key, val] of Object.entries(connection)) {
-    if (!key.startsWith(MODEL_LOCK_PREFIX) || !val) continue;
+    if (!key.startsWith(MODEL_LOCK_PREFIX) || /(Reason|Source|ClassifiedAt)$/.test(key) || !val) continue;
     const t = new Date(val).getTime();
     if (t <= now) continue;
     if (!earliest || t < earliest) earliest = t;

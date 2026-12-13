@@ -94,7 +94,9 @@ describe("proxy-pool fitness persistence", () => {
     expect(getProxyFitnessReady()).toBe(first);
     await expect(first).resolves.toBe(true);
     closeAdapter();
-    expect(await getAdapter()).not.toBe(db);
+    const reopened = await getAdapter();
+    expect(reopened === db).toBe(false);
+    expect(reopened.get("SELECT 1 AS value").value).toBe(1);
     delete global.__9routerPoolFitness__;
     vi.resetModules();
     const reloaded = await import("@/lib/db/driver.js");
@@ -103,6 +105,19 @@ describe("proxy-pool fitness persistence", () => {
     await expect(pending).resolves.toBe(true);
     const { resolveConnectionProxyConfig } = await import("@/lib/network/connectionProxy.js");
     await expect(resolveConnectionProxyConfig({ proxyPoolIds: ["pool-ready"], proxyRotationStrategy: "smart", proxyPoolScope: "freebuff::model" })).resolves.toMatchObject({ noFitPool: true });
+  });
+  it("reports no fit pool when a scoped smart pool has no eligible candidate", async () => {
+    const { createProxyPool } = await import("@/lib/db/repos/proxyPoolsRepo.js");
+    const { markPoolUnfit } = await import("../../open-sse/services/proxyPoolFitness.js");
+    const { resolveConnectionProxyConfig } = await import("@/lib/network/connectionProxy.js");
+    await createProxyPool({ id: "pool-quota", name: "Quota", proxyUrl: "http://proxy" });
+    await markPoolUnfit("pool-quota", "codex::gpt-6.2-sol", Date.now() + 60_000, "quota recovery");
+
+    await expect(resolveConnectionProxyConfig({
+      proxyPoolIds: ["pool-quota"],
+      proxyRotationStrategy: "smart",
+      proxyPoolScope: "codex::gpt-6.2-sol",
+    })).resolves.toMatchObject({ source: "pool", noFitPool: true, strictProxy: true });
   });
   it("shares a rejected hydration then retries while caching false", async () => {
     let calls = 0;
@@ -190,5 +205,22 @@ describe("proxy-pool fitness persistence", () => {
     expect(await getProxyPoolById("pool-delete")).toBeNull();
     expect(fitPoolIds(["pool-delete"], "freebuff::model")).toEqual(["pool-delete"]);
     await expect(deleteProxyPool("pool-delete")).resolves.toBeNull();
+  });
+  it("fails closed for an inactive strict selected pool without changing non-strict fallback", async () => {
+    const { createProxyPool } = await import("@/lib/db/repos/proxyPoolsRepo.js");
+    const { resolveConnectionProxyConfig } = await import("@/lib/network/connectionProxy.js");
+    await createProxyPool({ id: "pool-strict-inactive", name: "Strict inactive", proxyUrl: "http://strict", isActive: false, strictProxy: true });
+    await createProxyPool({ id: "pool-nonstrict-inactive", name: "Non-strict inactive", proxyUrl: "http://nonstrict", isActive: false });
+
+    for (const strategy of ["fill-first", "round-robin", "random"]) {
+      await expect(resolveConnectionProxyConfig({
+        proxyPoolIds: ["pool-strict-inactive"],
+        proxyRotationStrategy: strategy,
+      }, `strict-${strategy}`)).resolves.toMatchObject({ source: "pool", noFitPool: true, strictProxy: true, connectionProxyEnabled: false });
+      await expect(resolveConnectionProxyConfig({
+        proxyPoolIds: ["pool-nonstrict-inactive"],
+        proxyRotationStrategy: strategy,
+      }, `nonstrict-${strategy}`)).resolves.toMatchObject({ source: "none", strictProxy: false, connectionProxyEnabled: false });
+    }
   });
 });

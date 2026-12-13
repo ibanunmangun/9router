@@ -3,10 +3,13 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 const mocks = vi.hoisted(() => ({
   proxyAwareFetch: vi.fn(),
   getProviderConnectionById: vi.fn(),
+  updateProviderConnection: vi.fn(),
+  clearConnectionQuotaLocksIfObserved: vi.fn(),
   resolveConnectionProxyConfig: vi.fn(),
   refreshAndUpdateCredentials: vi.fn(),
   getCodexRateLimitResetCredits: vi.fn(),
   consumeCodexRateLimitResetCredit: vi.fn(),
+  getCodexUsage: vi.fn(),
 }));
 
 vi.mock("../../open-sse/utils/proxyFetch.js", () => ({
@@ -17,6 +20,8 @@ vi.mock("open-sse/index.js", () => ({}));
 
 vi.mock("@/lib/localDb", () => ({
   getProviderConnectionById: mocks.getProviderConnectionById,
+  updateProviderConnection: mocks.updateProviderConnection,
+  clearConnectionQuotaLocksIfObserved: mocks.clearConnectionQuotaLocksIfObserved,
 }));
 
 vi.mock("@/lib/network/connectionProxy", () => ({
@@ -30,6 +35,7 @@ vi.mock("@/app/api/usage/[connectionId]/route.js", () => ({
 vi.mock("open-sse/services/usage.js", () => ({
   getCodexRateLimitResetCredits: mocks.getCodexRateLimitResetCredits,
   consumeCodexRateLimitResetCredit: mocks.consumeCodexRateLimitResetCredit,
+  getCodexUsage: mocks.getCodexUsage,
 }));
 
 describe("Codex reset credits", () => {
@@ -37,6 +43,7 @@ describe("Codex reset credits", () => {
     vi.resetModules();
     vi.clearAllMocks();
     mocks.resolveConnectionProxyConfig.mockResolvedValue({});
+    mocks.clearConnectionQuotaLocksIfObserved.mockResolvedValue(true);
   });
 
   it("returns normalized reset credit expiry details", async () => {
@@ -205,5 +212,61 @@ describe("Codex reset credits", () => {
       expect.any(String),
       expect.objectContaining({ strictProxy: false }),
     );
+    expect(mocks.clearConnectionQuotaLocksIfObserved).not.toHaveBeenCalled();
+  });
+
+  it("keeps local locks when a successful reset has no measured quota", async () => {
+    mocks.getProviderConnectionById.mockResolvedValue({
+      id: "conn_1", provider: "codex", authType: "access_token", accessToken: "token",
+      providerSpecificData: {}, errorCode: 429,
+      modelLock_gpt: "2030-01-01T00:00:00.000Z",
+      modelLock_gptClassifiedAt: "2026-01-01T00:00:00.000Z",
+    });
+    mocks.consumeCodexRateLimitResetCredit.mockResolvedValue({ ok: true, code: "reset", windowsReset: 1 });
+    mocks.getCodexUsage.mockResolvedValue({ quotas: {} });
+    const { POST } = await import("../../src/app/api/usage/[connectionId]/codex-reset-credits/route.js");
+    const response = await POST(new Request("http://localhost/api/usage/conn_1/codex-reset-credits", { method: "POST" }), {
+      params: Promise.resolve({ connectionId: "conn_1" }),
+    });
+    expect(response.status).toBe(200);
+    expect(mocks.clearConnectionQuotaLocksIfObserved).not.toHaveBeenCalled();
+  });
+
+  it("POST clears the local model locks after a successful reset", async () => {
+    mocks.resolveConnectionProxyConfig.mockResolvedValue({ strictProxy: true });
+    mocks.getProviderConnectionById.mockResolvedValue({
+      id: "conn_1",
+      provider: "codex",
+      authType: "access_token",
+      accessToken: "token",
+      providerSpecificData: {},
+      testStatus: "unavailable",
+      errorCode: 429,
+      modelLock_gpt_6_2_sol: "2026-11-30T15:55:21.000Z",
+      modelLock_gpt_6_2_solClassifiedAt: "2026-11-30T15:00:00.000Z",
+    });
+    mocks.getCodexUsage.mockResolvedValue({
+      limitReached: false,
+      quotas: { session: { used: 10 }, weekly: { used: 20 } },
+    });
+    mocks.consumeCodexRateLimitResetCredit.mockResolvedValue({
+      ok: true,
+      status: 200,
+      code: "reset",
+      windowsReset: 1,
+    });
+
+    const { POST } = await import("../../src/app/api/usage/[connectionId]/codex-reset-credits/route.js");
+    const response = await POST(new Request("http://localhost/api/usage/conn_1/codex-reset-credits", { method: "POST" }), {
+      params: Promise.resolve({ connectionId: "conn_1" }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(mocks.resolveConnectionProxyConfig).toHaveBeenCalledWith({}, "conn_1");
+    expect(mocks.consumeCodexRateLimitResetCredit).toHaveBeenCalledWith("token", expect.any(String), expect.objectContaining({ strictProxy: true }));
+    expect(await response.json()).toMatchObject({ code: "reset", reset: true, windows_reset: 1 });
+    expect(mocks.clearConnectionQuotaLocksIfObserved).toHaveBeenCalledWith("conn_1", expect.objectContaining({
+      modelLock_gpt_6_2_sol: "2026-11-30T15:55:21.000Z",
+    }), ["gpt_6_2_sol"]);
   });
 });
