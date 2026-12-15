@@ -29,9 +29,7 @@ This fork is useful when you want:
 
 ## Current Base
 
-The latest released fork tag is `fork-v0.5.119`, based on upstream `decolua/9router` **v0.5.119**.
-
-The next base is upstream **v0.6.1**. That upgrade is the current merge target, not a release: no fork release based on v0.6.1 has been tagged or deployed yet.
+The latest released fork tag is `fork-v0.6.2`, based on upstream `decolua/9router` **v0.6.2**.
 
 Fork releases use the upstream version as the base version, then prefix it with `fork-`.
 
