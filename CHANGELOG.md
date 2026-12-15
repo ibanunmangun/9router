@@ -1,3 +1,8 @@
+# Unreleased
+
+## Fixes
+- **Dashboard**: remove the misleading quota-lock expiry badge from provider grid cards; connection details still show lock information.
+
 # v0.6.2 (2026-12-13)
 
 ## Features

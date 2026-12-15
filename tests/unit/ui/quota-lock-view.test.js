@@ -2,6 +2,8 @@
  * @vitest-environment jsdom
  */
 import React from 'react';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { test, expect, describe, vi, afterEach } from 'vitest';
 import { deriveQuotaLockView, sanitizeReason, mergeQuotaLockFields, getEffectiveConnectionStatus } from '../../../src/app/(dashboard)/dashboard/providers/quotaLockView.js';
 import { render, screen, act } from '@testing-library/react';
@@ -15,6 +17,14 @@ vi.mock('../../../src/shared/components', () => ({
 }));
 
 import QuotaLockView from '../../../src/app/(dashboard)/dashboard/providers/components/QuotaLockView.jsx';
+
+test('provider grid omits quota lock badges without changing connection details', () => {
+    const grid = readFileSync(resolve(process.cwd(), '../src/app/(dashboard)/dashboard/providers/page.js'), 'utf8');
+    const details = readFileSync(resolve(process.cwd(), '../src/app/(dashboard)/dashboard/providers/[id]/ConnectionRow.js'), 'utf8');
+
+    expect(grid).not.toContain('QuotaLockView');
+    expect(details).toContain('<QuotaLockView');
+});
 
 describe('QuotaLockView React Component', () => {
     afterEach(() => {
