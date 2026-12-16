@@ -88,7 +88,7 @@ describe("Qoder signed inference transport", () => {
     expect(result.response.ok).toBe(true);
     await result.response.text();
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(!!fetchMock.mock.calls[0][1].dispatcher).toBe(useProxy);
+    expect(fetchMock.mock.calls[0][1].dispatcher?.constructor.name).toBe(useProxy ? "ProxyAgent" : "Agent");
   });
 
   it("uses an environment proxy without requiring explicit connection proxy", async () => {

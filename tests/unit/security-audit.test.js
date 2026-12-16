@@ -52,15 +52,12 @@ describe("AUDIT-002: API key masking", () => {
     expect(livePath.length).toBeGreaterThanOrEqual(1);
   });
 
-  it("byApiKey object keys should use masked key, not raw key", () => {
+  it("replaces internal byApiKey group identifiers before returning stats", () => {
     const source = fs.readFileSync(
       path.resolve(REPO_ROOT, "src/lib/db/repos/usageRepo.js"),
       "utf-8"
     );
-    // The 24h path should use apiKeyMasked in the akKey template
-    expect(source).toContain("${apiKeyMasked}|${r.model}|${r.provider");
-    // Should NOT use raw r.apiKey in the key
-    expect(source).not.toContain("${r.apiKey}|${r.model}|${r.provider");
+    expect(source).toMatch(/stats\.byApiKey = Object\.fromEntries\(Object\.entries\(stats\.byApiKey\)\.map\([\s\S]*?createHash\("sha256"\)\.update\(key\)\.digest\("hex"\)[\s\S]*?return stats;/);
   });
 });
 

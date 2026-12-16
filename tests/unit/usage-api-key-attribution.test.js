@@ -21,7 +21,7 @@ afterEach(() => {
 describe("Usage stats API key attribution", () => {
   it("keeps API keys with the same masked prefix in separate buckets", async () => {
     const apiKeyA = "sk-machine-aaaaaa-11111111";
-    const apiKeyB = "sk-machine-bbbbbb-22222222";
+    const apiKeyB = "sk-machine-bbbbbb-11111111";
 
     await db.saveRequestUsage({
       provider: "openai",
@@ -43,15 +43,16 @@ describe("Usage stats API key attribution", () => {
       status: "ok",
     });
 
-    const stats = await db.getUsageStats("24h");
-    const apiKeyEntries = Object.values(stats.byApiKey);
+    for (const period of ["24h", "7d", "all"]) {
+      const stats = await db.getUsageStats(period);
+      const apiKeyEntries = Object.values(stats.byApiKey);
 
-    expect(apiKeyEntries).toHaveLength(2);
-
-    expect(
-      apiKeyEntries
+      expect(apiKeyEntries).toHaveLength(2);
+      expect(JSON.stringify(stats.byApiKey)).not.toContain(apiKeyA);
+      expect(JSON.stringify(stats.byApiKey)).not.toContain(apiKeyB);
+      expect(apiKeyEntries
         .map((entry) => entry.promptTokens)
-        .sort((a, b) => a - b)
-    ).toEqual([10, 20]);
+        .sort((a, b) => a - b)).toEqual([10, 20]);
+    }
   });
 });

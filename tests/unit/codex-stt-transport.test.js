@@ -66,7 +66,7 @@ it("uses canonical NO_PROXY and strict unresolved-pool semantics on the direct a
   const directFetch = vi.fn(async () => new Response("direct"));
   expect(await (await proxyAwareFetch("https://chatgpt.com/test", { directFetch, strictTls: true })).text()).toBe("direct");
   expect(directFetch).toHaveBeenCalledTimes(1);
-  await expect(proxyAwareFetch("https://chatgpt.com/test", { directFetch, strictTls: true }, { strictProxy: true, proxyPoolId: "inactive" })).rejects.toThrow("none resolved");
+  await expect(proxyAwareFetch("https://chatgpt.com/test", { directFetch, strictTls: true }, { strictProxy: true, proxyPoolId: "inactive" })).rejects.toThrow("Proxy required but unavailable");
   expect(directFetch).toHaveBeenCalledTimes(1);
 });
 it("rejects unsupported fields/formats and oversized uploads before transport", async () => {

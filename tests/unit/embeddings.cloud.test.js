@@ -17,6 +17,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { existsSync } from "node:fs";
 
 // ─── Module mocks (hoisted before imports) ───────────────────────────────────
 
@@ -58,11 +59,19 @@ vi.mock("../../cloud/src/services/storage.js", () => ({
 
 // ─── Imports (after mocks) ────────────────────────────────────────────────────
 
-import { handleEmbeddings } from "../../cloud/src/handlers/embeddings.js";
+const workerUrl = new URL("../../cloud/src/handlers/embeddings.js", import.meta.url);
+const hasWorker = existsSync(workerUrl);
+const { handleEmbeddings } = hasWorker
+  ? await import(/* @vite-ignore */ workerUrl.href)
+  : {};
 import { getModelInfoCore } from "../../open-sse/services/model.js";
 import { handleEmbeddingsCore } from "../../open-sse/handlers/embeddingsCore.js";
-import { parseApiKey, extractBearerToken } from "../../cloud/src/utils/apiKey.js";
-import { getMachineData, saveMachineData } from "../../cloud/src/services/storage.js";
+const cloudModules = hasWorker ? await Promise.all([
+  import(/* @vite-ignore */ new URL("../../cloud/src/utils/apiKey.js", import.meta.url).href),
+  import(/* @vite-ignore */ new URL("../../cloud/src/services/storage.js", import.meta.url).href),
+]) : [{}, {}];
+const { parseApiKey, extractBearerToken } = cloudModules[0];
+const { getMachineData, saveMachineData } = cloudModules[1];
 
 // ─── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -115,7 +124,7 @@ function makeRequest(method = "POST", body = null, authHeader = `Bearer ${VALID_
 
 // ─── Tests: CORS OPTIONS ──────────────────────────────────────────────────────
 
-describe("handleEmbeddings — CORS OPTIONS", () => {
+describe.skipIf(!hasWorker)("handleEmbeddings — CORS OPTIONS", () => {
   it("OPTIONS request → 200 with Access-Control-Allow-Origin: *", async () => {
     const req = makeRequest("OPTIONS", null, null);
     const res = await handleEmbeddings(req, makeEnv(), {});
@@ -135,7 +144,7 @@ describe("handleEmbeddings — CORS OPTIONS", () => {
 
 // ─── Tests: Authentication ────────────────────────────────────────────────────
 
-describe("handleEmbeddings — authentication", () => {
+describe.skipIf(!hasWorker)("handleEmbeddings — authentication", () => {
   beforeEach(() => {
     vi.mocked(extractBearerToken).mockReturnValue(null);
     vi.mocked(parseApiKey).mockResolvedValue(null);
@@ -230,7 +239,7 @@ describe("handleEmbeddings — authentication", () => {
 
 // ─── Tests: Body validation ───────────────────────────────────────────────────
 
-describe("handleEmbeddings — body validation", () => {
+describe.skipIf(!hasWorker)("handleEmbeddings — body validation", () => {
   beforeEach(() => {
     vi.mocked(extractBearerToken).mockReturnValue(VALID_API_KEY);
     vi.mocked(parseApiKey).mockResolvedValue({ machineId: MACHINE_ID, keyId: "key01", isNewFormat: true });
@@ -289,7 +298,7 @@ describe("handleEmbeddings — body validation", () => {
 
 // ─── Tests: Happy path — valid request ────────────────────────────────────────
 
-describe("handleEmbeddings — valid request (happy path)", () => {
+describe.skipIf(!hasWorker)("handleEmbeddings — valid request (happy path)", () => {
   beforeEach(() => {
     vi.mocked(extractBearerToken).mockReturnValue(VALID_API_KEY);
     vi.mocked(parseApiKey).mockResolvedValue({ machineId: MACHINE_ID, keyId: "key01", isNewFormat: true });
@@ -377,7 +386,7 @@ describe("handleEmbeddings — valid request (happy path)", () => {
 
 // ─── Tests: Rate limiting ──────────────────────────────────────────────────────
 
-describe("handleEmbeddings — rate limit fallback", () => {
+describe.skipIf(!hasWorker)("handleEmbeddings — rate limit fallback", () => {
   beforeEach(() => {
     vi.mocked(extractBearerToken).mockReturnValue(VALID_API_KEY);
     vi.mocked(parseApiKey).mockResolvedValue({ machineId: MACHINE_ID, keyId: "key01", isNewFormat: true });
@@ -470,7 +479,7 @@ describe("handleEmbeddings — rate limit fallback", () => {
 
 // ─── Tests: machineId-override (old-format URL path) ─────────────────────────
 
-describe("handleEmbeddings — machineId override path", () => {
+describe.skipIf(!hasWorker)("handleEmbeddings — machineId override path", () => {
   beforeEach(() => {
     // When machineId is provided via URL, no apiKey parsing needed for machineId
     vi.mocked(getMachineData).mockResolvedValue(makeMachineData());

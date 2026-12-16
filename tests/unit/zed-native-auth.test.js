@@ -15,6 +15,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fetch as loopbackFetch } from "undici";
 import {
   createZedNativeAuthData,
   parseZedCallbackPayload,
@@ -42,20 +43,19 @@ afterAll(() => {
   else process.env.DATA_DIR = originalDataDir;
 });
 
-const realFetch = globalThis.fetch;
-
 // Never hit the real network in tests: cloud.zed.dev calls are best-effort
 // (postExchange try/catch) — fail them fast and loud instead.
 beforeEach(() => {
-  globalThis.fetch = async (url, init) => {
+  vi.stubGlobal("fetch", async (url, init) => {
     if (String(url).includes("cloud.zed.dev")) {
       return new Response("test-stubbed", { status: 500 });
     }
-    return realFetch(url, init);
-  };
+    if (new URL(url).hostname === "127.0.0.1") return loopbackFetch(url, init);
+    throw new Error("Unexpected non-loopback fetch in the Zed auth test");
+  });
 });
 afterEach(async () => {
-  globalThis.fetch = realFetch;
+  vi.unstubAllGlobals();
   stopZedProxy();
   vi.restoreAllMocks();
 });
@@ -139,7 +139,7 @@ describe("criterion 2 — stray callback MUST NOT kill session", () => {
       registerZedSession({ state: "stray-state-1", codeVerifier: auth.privateKeyVerifier }),
     ).toBe(true);
 
-    const res = await realFetch(`http://127.0.0.1:${started.port}/`);
+    const res = await loopbackFetch(`http://127.0.0.1:${started.port}/`);
     expect(res.status).toBe(200);
 
     // Session must still be pending (not poisoned to error)…
@@ -159,7 +159,7 @@ describe("criterion 2 — stray callback MUST NOT kill session", () => {
     const auth = createZedNativeAuthData({}, { nativeAppPort: started.port });
     registerZedSession({ state: "stray-state-2", codeVerifier: auth.privateKeyVerifier });
 
-    const res = await realFetch(`http://127.0.0.1:${started.port}/callback?foo=bar`);
+    const res = await loopbackFetch(`http://127.0.0.1:${started.port}/callback?foo=bar`);
     expect(res.status).toBe(200);
 
     const session = getZedSessionStatus("stray-state-2");
@@ -180,7 +180,7 @@ describe("criterion 3 — real callback completes session + saves connection", (
     const cb = new URL(`http://127.0.0.1:${started.port}/`);
     cb.searchParams.set("user_id", "user-123");
     cb.searchParams.set("access_token", encrypted);
-    const res = await realFetch(cb.toString());
+    const res = await loopbackFetch(cb.toString());
     expect(res.status).toBe(200);
 
     const session = getZedSessionStatus(state);
@@ -281,7 +281,7 @@ describe("criterion L — decrypt failure errors the session but keeps the serve
     const cb = new URL(`http://127.0.0.1:${started.port}/`);
     cb.searchParams.set("user_id", "user-123");
     cb.searchParams.set("access_token", bad);
-    const res = await realFetch(cb.toString());
+    const res = await loopbackFetch(cb.toString());
     expect(res.status).toBe(200);
 
     const session = getZedSessionStatus(state);
