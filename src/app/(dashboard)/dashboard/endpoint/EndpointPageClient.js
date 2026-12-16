@@ -30,7 +30,8 @@ export default function APIPageClient({ machineId }) {
   const [keys, setKeys] = useState([]);
   const [updatingAllKeys, setUpdatingAllKeys] = useState(false);
   const [updatingKeys, setUpdatingKeys] = useState(0);
-  const [bulkKeyMessage, setBulkKeyMessage] = useState(null);
+  const [bulkKeyError, setBulkKeyError] = useState(false);
+  const enabledKeyCount = keys.filter(key => key.isActive !== false).length;
   const [loading, setLoading] = useState(true);
   const [showAddModal, setShowAddModal] = useState(false);
   const [newKeyName, setNewKeyName] = useState("");
@@ -742,7 +743,7 @@ export default function APIPageClient({ machineId }) {
   const handleSetAllKeysActive = async (isActive) => {
     if (updatingAllKeys || updatingKeys > 0) return;
     setUpdatingAllKeys(true);
-    setBulkKeyMessage(null);
+    setBulkKeyError(false);
     try {
       const res = await fetch("/api/keys", {
         method: "PATCH",
@@ -751,10 +752,9 @@ export default function APIPageClient({ machineId }) {
       });
       if (!res.ok) throw new Error("Failed to update API keys");
       setKeys(previous => previous.map(key => ({ ...key, isActive })));
-      setBulkKeyMessage({ text: isActive ? "All API keys enabled." : "All API keys disabled." });
       await fetchData();
     } catch {
-      setBulkKeyMessage({ error: true, text: "Could not update API keys. Try again." });
+      setBulkKeyError(true);
     } finally {
       setUpdatingAllKeys(false);
     }
@@ -1197,30 +1197,31 @@ export default function APIPageClient({ machineId }) {
           />
         </div>
 
-        <div className="flex flex-col gap-2 pb-4 mb-4 border-b border-border">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center justify-between gap-4 pb-4 mb-4 border-b border-border">
+          <div className="min-w-0">
             <p className="font-medium">All API keys</p>
-            <div className="flex flex-wrap gap-2">
-              <Button variant="secondary" onClick={() => handleSetAllKeysActive(true)}
-                disabled={updatingAllKeys || updatingKeys > 0 || !keys.some(key => key.isActive === false)}>
-                Enable all
-              </Button>
-              <Button variant="secondary" disabled={updatingAllKeys || updatingKeys > 0 || !keys.some(key => key.isActive !== false)}
-                onClick={() => setConfirmState({
-                  title: "Disable all API keys?",
-                  message: "Requests using these keys will no longer be accepted. The Require API key setting stays the same.",
-                  onConfirm: () => {
-                    setConfirmState(null);
-                    return handleSetAllKeysActive(false);
-                  },
-                })}>
-                Disable all
-              </Button>
-            </div>
+            <p role="status" className={`text-sm ${bulkKeyError ? "text-danger" : "text-text-muted"}`}>
+              {updatingAllKeys ? "Updating API keys…" : bulkKeyError ? "Could not update API keys. Try again."
+                : keys.length ? `${enabledKeyCount} of ${keys.length} keys enabled` : "No API keys yet"}
+            </p>
           </div>
-          <div role="status" className={bulkKeyMessage?.error ? "text-sm text-danger" : "text-sm text-text-muted"}>
-            {updatingAllKeys ? "Updating API keys…" : bulkKeyMessage?.text}
-          </div>
+          <Toggle
+            title="All API keys"
+            className="shrink-0"
+            checked={keys.length > 0 && enabledKeyCount === keys.length}
+            disabled={!keys.length || updatingAllKeys || updatingKeys > 0}
+            onChange={(enabled) => {
+              if (enabled) return handleSetAllKeysActive(true);
+              setConfirmState({
+                title: "Disable all API keys?",
+                message: "All existing API keys will be disabled. The Require API key setting stays the same.",
+                onConfirm: () => {
+                  setConfirmState(null);
+                  return handleSetAllKeysActive(false);
+                },
+              });
+            }}
+          />
         </div>
 
         {isRemoteHost && !requireApiKey && (

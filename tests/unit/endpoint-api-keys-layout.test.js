@@ -21,7 +21,10 @@ const dependencies = {
   react: React, "react/jsx-runtime": jsxRuntime, "prop-types": PropTypes,
   "@/shared/components": {
     Card: Box, Button, Input: () => null, Modal: ({ isOpen, children }) => isOpen ? React.createElement(Box, null, children) : null,
-    CardSkeleton: () => null, Toggle: () => null, ModelSelectModal: () => null, Badge: Box, SegmentedControl: () => null,
+    CardSkeleton: () => null, ModelSelectModal: () => null, Badge: Box, SegmentedControl: () => null,
+    Toggle: ({ checked, disabled, title, onChange }) => React.createElement("button", {
+      role: "switch", "aria-label": title, "aria-checked": checked, disabled, onClick: () => onChange(!checked),
+    }),
     ConfirmModal: ({ isOpen, onConfirm }) => isOpen ? React.createElement(Button, { onClick: onConfirm }, "Confirm") : null,
   },
   "@/shared/hooks/useCopyToClipboard": { useCopyToClipboard: () => ({ copy: vi.fn(), copied: null }) },
@@ -70,7 +73,7 @@ test("API key metadata and visibility controls remain available with long values
   expect(screen.queryByText(key.key)).toBeNull();
 });
 
-test("bulk key controls require confirmation before disabling keys", async () => {
+test("bulk key switch enables mixed keys and confirms before disabling them", async () => {
   let keys = [true, false].map((isActive, id) => ({
     id: String(id), name: `Key ${id}`, key: `fixture-key-${id}`, isActive, createdAt: "2026-12-01T00:00:00Z",
   }));
@@ -90,11 +93,16 @@ test("bulk key controls require confirmation before disabling keys", async () =>
   render(React.createElement(EndpointPageClient, { machineId: "fixture" }));
   await screen.findByText("Key 0");
 
-  fireEvent.click(screen.getByRole("button", { name: "Disable all" }));
-  expect(patch).not.toHaveBeenCalled();
+  const toggle = screen.getByRole("switch", { name: "All API keys" });
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(screen.getByText("1 of 2 keys enabled")).toBeTruthy();
+  fireEvent.click(toggle);
+  await screen.findByText("2 of 2 keys enabled");
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(toggle);
+  expect(patch.mock.calls).toEqual([[true]]);
   fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
-  await screen.findByText("All API keys disabled.");
-  fireEvent.click(screen.getByRole("button", { name: "Enable all" }));
-  await screen.findByText("All API keys enabled.");
-  expect(patch.mock.calls).toEqual([[false], [true]]);
+  await screen.findByText("0 of 2 keys enabled");
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(patch.mock.calls).toEqual([[true], [false]]);
 });
