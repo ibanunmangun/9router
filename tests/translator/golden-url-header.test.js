@@ -34,11 +34,21 @@ const VOLATILE_HEADERS = new Set([
 function sanitize(headers) {
   const out = {};
   for (const [k, v] of Object.entries(headers)) {
+    const header = k.toLowerCase();
+    if (["x-client-version", "x-core-version", "x-msh-version"].includes(header) && /^\d+\.\d+\.\d+$/.test(v)) {
+      out[k] = "<APP_VERSION>";
+      continue;
+    }
+    if (header === "x-platform-version" && /^v\d+\.\d+\.\d+$/.test(v)) {
+      out[k] = "<NODE_VERSION>";
+      continue;
+    }
     if (VOLATILE_HEADERS.has(k.toLowerCase())) { out[k] = "<VOLATILE>"; continue; }
     out[k] = typeof v === "string"
       ? v.replace(/Bearer .+/, "Bearer <TOK>")
           .replace(/sk-test-APIKEY|tok-test-ACCESS/g, "<CRED>")
           .replace(/kimi-\d{10,}/g, "kimi-<TS>")
+          .replace(/^9Router\/\d+\.\d+\.\d+$/, "9Router/<APP_VERSION>")
       : v;
   }
   return out;

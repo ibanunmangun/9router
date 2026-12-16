@@ -31,7 +31,7 @@ vi.mock("@/sse/services/model.js", () => ({ getModelInfo: mocks.getModelInfo, ge
 vi.mock("@/sse/services/auth.js", async (importOriginal) => ({ ...(await importOriginal()), getProviderCredentials: mocks.getProviderCredentials, markAccountUnavailable: vi.fn(async () => ({ shouldFallback: false })), clearAccountError: mocks.clearAccountError, extractApiKey: vi.fn((request) => request.headers.get("Authorization") ? "key" : null), isValidApiKey: vi.fn() }));
 vi.mock("@/sse/services/tokenRefresh.js", () => ({ updateProviderCredentials: vi.fn(), checkAndRefreshToken: mocks.checkAndRefreshToken }));
 vi.mock("@/lib/network/connectionProxy", () => ({ resolveConnectionProxyConfig: mocks.resolveConnectionProxyConfig }));
-vi.mock("@/lib/usageDb.js", () => ({ trackPendingRequest: vi.fn(async () => {}), appendRequestLog: vi.fn(async () => {}), saveRequestDetail: vi.fn(async () => {}), saveRequestUsage: vi.fn(async () => {}) }));
+vi.mock("@/lib/usageDb.js", () => ({ trackPendingRequest: vi.fn(() => ({ finish: vi.fn(), touch: vi.fn() })), appendRequestLog: vi.fn(async () => {}), saveRequestDetail: vi.fn(async () => {}), saveRequestUsage: vi.fn(async () => {}) }));
 vi.mock("@/lib/db/repos/usageRepo", () => ({ getDailyUsageForApiKey: mocks.getDailyUsageForApiKey }));
 vi.mock("@/lib/pxpipe/loader.js", () => ({ getTransform: mocks.getPxpipeTransform }));
 vi.mock("@/lib/pxpipe/events.js", () => ({ appendPxpipeEvent: vi.fn() }));

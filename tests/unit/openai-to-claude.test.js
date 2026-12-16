@@ -267,7 +267,9 @@ describe("openaiToClaudeResponse", () => {
     };
 
     const result = openaiToClaudeResponse(chunk, state);
-    const inputDelta = result.find(event => event.delta?.type === "input_json_delta");
+    expect(result.some(event => event.delta?.type === "input_json_delta")).toBe(false);
+    const finish = openaiToClaudeResponse({ ...chunk, choices: [{ delta: {}, finish_reason: "tool_calls" }] }, state);
+    const inputDelta = finish.find(event => event.delta?.type === "input_json_delta");
 
     expect(inputDelta).toBeDefined();
     expect(JSON.parse(inputDelta.delta.partial_json)).toEqual({

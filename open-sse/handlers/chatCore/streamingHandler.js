@@ -25,7 +25,7 @@ const CODEX_SOURCE_TO_TARGET = {
 /**
  * Determine which SSE transform stream to use based on provider/format.
  */
-function buildTransformStream({ provider, sourceFormat, targetFormat, userAgent, reqLogger, toolNameMap, customToolNames, model, connectionId, body, onStreamComplete, onStreamFailure, onGuardFailure, apiKey, ensureOpenAIDone, credentials }) {
+function buildTransformStream({ provider, sourceFormat, targetFormat, userAgent, reqLogger, toolNameMap, customToolNames, model, connectionId, body, onStreamComplete, onStreamFailure, onGuardFailure, apiKey, ensureOpenAIDone, credentials, onTerminal }) {
   const isDroidCLI = userAgent?.toLowerCase().includes("droid") || userAgent?.toLowerCase().includes("codex-cli");
   // Responses-API providers (e.g. codex) emit Responses SSE → translate into client format
   const isResponsesProvider = PROVIDERS[provider]?.format === FORMATS.OPENAI_RESPONSES;
@@ -33,22 +33,22 @@ function buildTransformStream({ provider, sourceFormat, targetFormat, userAgent,
 
   if (needsCodexTranslation) {
     const codexTarget = CODEX_SOURCE_TO_TARGET[sourceFormat] || FORMATS.OPENAI;
-    return createSSETransformStreamWithLogger(FORMATS.OPENAI_RESPONSES, codexTarget, provider, reqLogger, toolNameMap, model, connectionId, body, onStreamComplete, onStreamFailure, apiKey, customToolNames, ensureOpenAIDone, credentials, onGuardFailure);
+    return createSSETransformStreamWithLogger(FORMATS.OPENAI_RESPONSES, codexTarget, provider, reqLogger, toolNameMap, model, connectionId, body, onStreamComplete, onStreamFailure, apiKey, customToolNames, ensureOpenAIDone, credentials, onGuardFailure, onTerminal);
   }
 
   if (needsTranslation(targetFormat, sourceFormat)) {
-    return createSSETransformStreamWithLogger(targetFormat, sourceFormat, provider, reqLogger, toolNameMap, model, connectionId, body, onStreamComplete, onStreamFailure, apiKey, customToolNames, ensureOpenAIDone, credentials, onGuardFailure);
+    return createSSETransformStreamWithLogger(targetFormat, sourceFormat, provider, reqLogger, toolNameMap, model, connectionId, body, onStreamComplete, onStreamFailure, apiKey, customToolNames, ensureOpenAIDone, credentials, onGuardFailure, onTerminal);
   }
 
   // The passthrough path has no format translation, so the fingerprint's tool
   // rename map must be handed over explicitly to restore caller tool names.
-  return createPassthroughStreamWithLogger(provider, reqLogger, toolNameMap, model, connectionId, body, onStreamComplete, onStreamFailure, apiKey, targetFormat, sourceFormat, onGuardFailure);
+  return createPassthroughStreamWithLogger(provider, reqLogger, toolNameMap, model, connectionId, body, onStreamComplete, onStreamFailure, apiKey, targetFormat, sourceFormat, onGuardFailure, onTerminal);
 }
 
 /**
  * Handle streaming response — pipe provider SSE through transform stream to client.
  */
-export async function handleStreamingResponse({ providerResponse, provider, model, sourceFormat, targetFormat, userAgent, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, reqLogger, toolNameMap, customToolNames, streamController, onStreamComplete, streamDetailId, pxpipe, reqTag, log, ensureOpenAIDone, credentials }) {
+export async function handleStreamingResponse({ providerResponse, provider, model, sourceFormat, targetFormat, userAgent, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, reqLogger, toolNameMap, customToolNames, streamController, onStreamComplete, streamDetailId, pxpipe, reqTag, log, ensureOpenAIDone, credentials, onTerminal }) {
   // When upstream returns HTML/text instead of SSE (e.g. Cloudflare 5xx error
   // page), piping it through the SSE transform stream causes Next.js
   // "failed to pipe response" and crashes the chat router. Read the body,
@@ -120,7 +120,7 @@ export async function handleStreamingResponse({ providerResponse, provider, mode
       guardTerminalEmitted = true;
       recordFailure(failure);
       streamController?.abort?.();
-    }, apiKey, ensureOpenAIDone, credentials });
+    }, apiKey, ensureOpenAIDone, credentials, onTerminal });
   } catch (error) {
     return failBeforeHandoff(error);
   }

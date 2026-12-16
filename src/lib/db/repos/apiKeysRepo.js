@@ -72,6 +72,11 @@ export async function getApiKeys() {
   return rows.map(rowToKey);
 }
 
+export async function setAllApiKeysActive(isActive) {
+  const db = await getAdapter();
+  db.run("UPDATE apiKeys SET isActive = ?", [isActive ? 1 : 0]);
+}
+
 export async function getApiKeyById(id) {
   const db = await getAdapter();
   const row = db.get(`SELECT * FROM apiKeys WHERE id = ?`, [id]);

@@ -2,7 +2,7 @@ import { translateResponse, initState } from "../translator/index.js";
 import { FORMATS } from "../translator/formats.js";
 import { PROVIDERS } from "../config/providers.js";
 import { liftReasoningAliases } from "../translator/concerns/reasoning.js";
-import { trackPendingRequest, appendRequestLog } from "@/lib/usageDb.js";
+import { appendRequestLog } from "@/lib/usageDb.js";
 import { extractUsage, mergeUsage, hasValidUsage, estimateUsage, logUsage, addBufferToUsage, filterUsageForFormat, canonicalizeUsage, COLORS } from "./usageTracking.js";
 import { parseSSELine, hasValuableContent, fixInvalidId, formatSSE, ensureStreamToolCallIds, buildStreamErrorBytes } from "./streamHelpers.js";
 import { getOpenAIResponsesEventName, isOpenAIResponsesTerminalEvent, formatIncompleteOpenAIResponsesStreamFailure, formatOpenAIResponsesStreamFailure } from "./responsesStreamHelpers.js";
@@ -59,6 +59,7 @@ export function createSSEStream(options = {}) {
     body = null,
     onStreamComplete = null,
     onStreamFailure = null,
+    onTerminal = null,
     apiKey = null,
     ensureOpenAIDone = false,
     credentials = null,
@@ -177,9 +178,11 @@ export function createSSEStream(options = {}) {
     if (!semanticFailure) semanticFailure = { status: Number(error?.status) || 502, message: error?.message || "stream conversion failed", origin: "processing" };
   };
   const markResponsesTerminal = (eventName, parsed) => {
+    if (parsed?.type === "message_stop" || isOpenAIResponsesTerminalEvent(eventName, parsed)) onTerminal?.();
     if (isOpenAIResponsesTerminalEvent(eventName, parsed)) openAIResponsesTerminalSeen = true;
   };
   const markDoneSent = () => {
+    onTerminal?.();
     streamDoneSent = true;
     openAIResponsesDoneSent = true;
   };
@@ -341,7 +344,7 @@ export function createSSEStream(options = {}) {
     const openAIResponsesEventName = isOpenAIResponsesStream
       ? getOpenAIResponsesEventName(eventName, parsed)
       : null;
-    if (isOpenAIResponsesStream) markResponsesTerminal(openAIResponsesEventName, parsed);
+    if (isOpenAIResponsesStream || parsed.type === "message_stop") markResponsesTerminal(openAIResponsesEventName, parsed);
     if (parsed.done && targetFormat !== FORMATS.OLLAMA) {
       flushDeferredCompletionOnDone(controller);
       if ((keepsOpenAIResponsesFormat || openAIResponsesStreamSeen) && !openAIResponsesTerminalSeen) emitIncompleteResponsesFailure(controller);
@@ -607,7 +610,7 @@ export function createSSEStream(options = {}) {
             ? getOpenAIResponsesEventName(currentOpenAIResponsesEvent, payload)
             : null;
           if (isOpenAIResponsesStream) captureSemanticFailure(openAIResponsesEventName, payload);
-          if (isOpenAIResponsesStream) markResponsesTerminal(openAIResponsesEventName, payload);
+          if (isOpenAIResponsesStream || payload.type === "message_stop") markResponsesTerminal(openAIResponsesEventName, payload);
 
           // Responses same-format passthrough: re-emit with original event framing
           // instead of round-tripping through the OpenAI-pivot translator.
@@ -746,7 +749,7 @@ export function createSSEStream(options = {}) {
       if (guardFailed) return;
       const evtSummary = Object.entries(eventTypeCounts).map(([k, v]) => `${k}=${v}`).join(",") || "none";
       dbg("SSE", `flush | provider=${provider} | model=${model} | recvLines=${sseLineCount} | emitted=${sseEmittedCount} | events=[${evtSummary}]`);
-      trackPendingRequest(model, provider, connectionId, false);
+      onTerminal?.();
       try {
         const remaining = decoder.decode();
         if (remaining && toolResponseGuard) assertGuardedSuffixCapacity(byteLength(remaining));
@@ -878,7 +881,7 @@ export function createSSEStream(options = {}) {
   });
 }
 
-export function createSSETransformStreamWithLogger(targetFormat, sourceFormat, provider = null, reqLogger = null, toolNameMap = null, model = null, connectionId = null, body = null, onStreamComplete = null, onStreamFailure = null, apiKey = null, customToolNames = null, ensureOpenAIDone = false, credentials = null, onGuardFailure = null) {
+export function createSSETransformStreamWithLogger(targetFormat, sourceFormat, provider = null, reqLogger = null, toolNameMap = null, model = null, connectionId = null, body = null, onStreamComplete = null, onStreamFailure = null, apiKey = null, customToolNames = null, ensureOpenAIDone = false, credentials = null, onGuardFailure = null, onTerminal = null) {
   return createSSEStream({
     mode: STREAM_MODE.TRANSLATE,
     targetFormat,
@@ -895,11 +898,12 @@ export function createSSETransformStreamWithLogger(targetFormat, sourceFormat, p
     apiKey,
     ensureOpenAIDone,
     credentials,
-    onGuardFailure
+    onGuardFailure,
+    onTerminal
   });
 }
 
-export function createPassthroughStreamWithLogger(provider = null, reqLogger = null, toolNameMap = null, model = null, connectionId = null, body = null, onStreamComplete = null, onStreamFailure = null, apiKey = null, targetFormat = null, sourceFormat = null, onGuardFailure = null) {
+export function createPassthroughStreamWithLogger(provider = null, reqLogger = null, toolNameMap = null, model = null, connectionId = null, body = null, onStreamComplete = null, onStreamFailure = null, apiKey = null, targetFormat = null, sourceFormat = null, onGuardFailure = null, onTerminal = null) {
   return createSSEStream({
     mode: STREAM_MODE.PASSTHROUGH,
     targetFormat,
@@ -913,6 +917,7 @@ export function createPassthroughStreamWithLogger(provider = null, reqLogger = n
     onStreamComplete,
     onStreamFailure,
     apiKey,
-    onGuardFailure
+    onGuardFailure,
+    onTerminal
   });
 }

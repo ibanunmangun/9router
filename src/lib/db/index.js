@@ -38,7 +38,7 @@ export {
 
 // API keys
 export {
-  getApiKeys, getApiKeyById, getApiKeyByKey, createApiKey, updateApiKey, deleteApiKey, validateApiKey,
+  getApiKeys, getApiKeyById, getApiKeyByKey, createApiKey, updateApiKey, deleteApiKey, validateApiKey, setAllApiKeysActive,
   getApiKeyMetadata, touchApiKey, getApiKeyPeriodUsage,
 } from "./repos/apiKeysRepo.js";
 
@@ -67,7 +67,7 @@ export {
 
 // Usage
 export {
-  statsEmitter, trackPendingRequest, getActiveRequests,
+  statsEmitter, trackPendingRequest, getActiveRequests, getActiveProviders,
   saveRequestUsage, getUsageHistory, getUsageStats, getChartData,
   appendRequestLog, getRecentLogs, getDailyUsageForApiKey, getBulkDailyUsage,
 } from "./repos/usageRepo.js";

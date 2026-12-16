@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({
   fakeExecutor: { execute: vi.fn(), parseError: vi.fn(), noAuth: true },
 }));
 
-vi.mock("@/lib/usageDb.js", () => ({ trackPendingRequest: vi.fn(async () => {}), appendRequestLog: vi.fn(async () => {}), saveRequestDetail: mocks.saveRequestDetail, saveRequestUsage: mocks.saveRequestUsage }));
+vi.mock("@/lib/usageDb.js", () => ({ trackPendingRequest: vi.fn(() => ({ finish: vi.fn(), touch: vi.fn() })), appendRequestLog: vi.fn(async () => {}), saveRequestDetail: mocks.saveRequestDetail, saveRequestUsage: mocks.saveRequestUsage }));
 vi.mock("@/lib/pxpipe/loader.js", () => ({ getTransform: vi.fn() }));
 vi.mock("@/lib/pxpipe/events.js", () => ({ appendPxpipeEvent: vi.fn(async () => {}) }));
 vi.mock("../../open-sse/translator/index.js", () => ({ translateRequest: vi.fn((_source, _target, _model, body) => ({ ...body })), translateResponse: mocks.translateResponse, initState: vi.fn(() => ({ usage: null })), needsTranslation: mocks.needsTranslation, register: vi.fn() }));

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  trackPendingRequest: vi.fn(async () => {}),
+  trackPendingRequest: vi.fn(() => ({ finish: vi.fn(), touch: vi.fn() })),
   appendRequestLog: vi.fn(async () => {}),
   saveRequestDetail: vi.fn(async () => {}),
   fakeExecutor: {
