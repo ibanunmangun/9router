@@ -10,17 +10,19 @@ import { fileURLToPath } from "node:url";
 import PropTypes from "prop-types";
 import * as policy from "@/shared/utils/policyModelList.js";
 import * as keyConstants from "@/shared/constants/apiKeys.js";
+import { KEY_ACCESS_UNRESTRICTED } from "@/shared/constants/keyAccess.js";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(path.resolve(testDir, "../../src/app/(dashboard)/dashboard/endpoint/EndpointPageClient.js"), "utf8");
 const compiled = execFileSync(process.execPath, ["-e", 'const {transformSync}=require("esbuild");process.stdout.write(transformSync(require("fs").readFileSync(0,"utf8"),{loader:"jsx",format:"cjs",jsx:"automatic"}).code)'], { cwd: path.resolve(testDir, ".."), input: source, encoding: "utf8", timeout: 30000 });
 const Box = ({ children }) => React.createElement("div", null, children);
-const Button = ({ children, onClick, ...props }) => React.createElement("button", { onClick, "aria-label": props["aria-label"] }, children);
+const Button = ({ children, onClick, disabled, ...props }) => React.createElement("button", { onClick, disabled, "aria-label": props["aria-label"] }, children);
 const dependencies = {
   react: React, "react/jsx-runtime": jsxRuntime, "prop-types": PropTypes,
   "@/shared/components": {
     Card: Box, Button, Input: () => null, Modal: ({ isOpen, children }) => isOpen ? React.createElement(Box, null, children) : null,
-    CardSkeleton: () => null, Toggle: () => null, ConfirmModal: () => null, ModelSelectModal: () => null, Badge: Box, SegmentedControl: () => null,
+    CardSkeleton: () => null, Toggle: () => null, ModelSelectModal: () => null, Badge: Box, SegmentedControl: () => null,
+    ConfirmModal: ({ isOpen, onConfirm }) => isOpen ? React.createElement(Button, { onClick: onConfirm }, "Confirm") : null,
   },
   "@/shared/hooks/useCopyToClipboard": { useCopyToClipboard: () => ({ copy: vi.fn(), copied: null }) },
   "./endpointConstants": { TUNNEL_BENEFITS: [] },
@@ -34,6 +36,10 @@ const dependencies = {
   "./components/KeyLimitFields": { __esModule: true, default: () => null, limitFormFromKey: () => ({}), limitFormError: () => null, limitPayloadFromForm: () => ({}) },
   "./components/KeyLimitStatus": { KeyLimitBadge: () => null, KeyLimitMeter: () => null },
   "@/shared/constants/apiKeys.js": keyConstants,
+  "@/shared/constants/keyAccess.js": { KEY_ACCESS_UNRESTRICTED },
+  "./components/KeyAccessControls": { __esModule: true, default: () => null, KeyAccessSummary: () => null },
+  "./components/keyAccessDraft": {},
+  "./components/KeyEditor.module.css": {},
 };
 const loadedModule = { exports: {} };
 new Function("require", "module", "exports", compiled)((id) => {
@@ -62,4 +68,33 @@ test("API key metadata and visibility controls remain available with long values
   expect(screen.getByText(key.key)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Hide key" }));
   expect(screen.queryByText(key.key)).toBeNull();
+});
+
+test("bulk key controls require confirmation before disabling keys", async () => {
+  let keys = [true, false].map((isActive, id) => ({
+    id: String(id), name: `Key ${id}`, key: `fixture-key-${id}`, isActive, createdAt: "2026-12-01T00:00:00Z",
+  }));
+  const patch = vi.fn();
+  vi.stubGlobal("fetch", vi.fn(async (url, options) => {
+    if (url === "/api/keys" && options?.method === "PATCH") {
+      const { isActive } = JSON.parse(options.body);
+      patch(isActive);
+      keys = keys.map(key => ({ ...key, isActive }));
+      return Response.json({ isActive });
+    }
+    if (url === "/api/keys") return Response.json({ keys });
+    if (url === "/api/providers") return Response.json({ connections: [] });
+    if (url === "/api/tunnel/status") return Response.json({});
+    throw new Error(`Unexpected request: ${url}`);
+  }));
+  render(React.createElement(EndpointPageClient, { machineId: "fixture" }));
+  await screen.findByText("Key 0");
+
+  fireEvent.click(screen.getByRole("button", { name: "Disable all" }));
+  expect(patch).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+  await screen.findByText("All API keys disabled.");
+  fireEvent.click(screen.getByRole("button", { name: "Enable all" }));
+  await screen.findByText("All API keys enabled.");
+  expect(patch.mock.calls).toEqual([[false], [true]]);
 });

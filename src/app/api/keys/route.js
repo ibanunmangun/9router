@@ -2,10 +2,25 @@ import { NextResponse } from "next/server";
 import { getApiKeys, createApiKey, getApiKeyById, getBulkDailyUsage } from "@/lib/localDb";
 import { getConsistentMachineId } from "@/shared/utils/machineId";
 import { validateKeyAccessInput, validateLegacyAllowedModels } from "@/shared/utils/keyAccess.js";
-import { getApiKeyPeriodUsage } from "@/lib/db/index.js";
+import { getApiKeyPeriodUsage, setAllApiKeysActive } from "@/lib/db/index.js";
 import { keyLimitStatus, validateKeyLimitInput } from "@/shared/utils/keyLimits.js";
 
 export const dynamic = "force-dynamic";
+
+export async function PATCH(request) {
+  const body = await request.json().catch(() => null);
+  if (typeof body?.isActive !== "boolean") {
+    return NextResponse.json({ error: "isActive must be a boolean" }, { status: 400 });
+  }
+
+  try {
+    await setAllApiKeysActive(body.isActive);
+    return NextResponse.json({ isActive: body.isActive });
+  } catch (error) {
+    console.log("Error updating all API keys:", error);
+    return NextResponse.json({ error: "Failed to update API keys" }, { status: 500 });
+  }
+}
 
 // GET /api/keys - List API keys
 export async function GET() {

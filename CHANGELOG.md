@@ -1,5 +1,8 @@
 # Unreleased
 
+## Features
+- **API keys**: enable or disable all existing keys from the dashboard without changing the Require API key setting.
+
 ## Fixes
 - **Dashboard**: remove the misleading quota-lock expiry badge from provider grid cards; connection details still show lock information.
 

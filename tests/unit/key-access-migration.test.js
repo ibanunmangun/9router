@@ -211,6 +211,28 @@ describe("apiKeys access columns: upgrade from the previous schema", () => {
     expect((await db.getApiKeyById(created.id)).access).toEqual({ restricted: false, allow: [] });
   });
 
+  it("bulk-disables and re-enables existing keys without rewriting their policies", async () => {
+    writeLegacyDb(tempDir);
+    const { db } = await boot();
+    await db.updateApiKey("k1", {
+      isActive: false,
+      access: { restricted: true, allow: ["Main"] },
+      limit: { type: "tokens", value: 1000, reset: "weekly" },
+      expiresAt: "2020-01-01T00:00:00.000Z",
+    });
+    const active = await db.createApiKey("active", "machine-1");
+    const before = await db.getApiKeys();
+
+    await db.setAllApiKeysActive(false);
+    expect(await db.getApiKeys()).toEqual(before.map(key => ({ ...key, isActive: false })));
+    expect(await db.validateApiKey(active.key)).toBe(false);
+
+    await db.setAllApiKeysActive(true);
+    expect(await db.getApiKeys()).toEqual(before.map(key => ({ ...key, isActive: true })));
+    expect(await db.validateApiKey(active.key)).toBe(true);
+    expect(await db.validateApiKey(before.find(key => key.id === "k1").key)).toBe(false);
+  });
+
   it("persists a note supplied when creating a key", async () => {
     writeLegacyDb(tempDir);
     const { db } = await boot();

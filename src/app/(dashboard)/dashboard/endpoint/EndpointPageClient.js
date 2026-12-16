@@ -28,6 +28,9 @@ import { KeyLimitBadge, KeyLimitMeter } from "./components/KeyLimitStatus";
 import { API_KEY_NAME_MAX_LENGTH, API_KEY_NOTE_MAX_LENGTH } from "@/shared/constants/apiKeys.js";
 export default function APIPageClient({ machineId }) {
   const [keys, setKeys] = useState([]);
+  const [updatingAllKeys, setUpdatingAllKeys] = useState(false);
+  const [updatingKeys, setUpdatingKeys] = useState(0);
+  const [bulkKeyMessage, setBulkKeyMessage] = useState(null);
   const [loading, setLoading] = useState(true);
   const [showAddModal, setShowAddModal] = useState(false);
   const [newKeyName, setNewKeyName] = useState("");
@@ -718,6 +721,8 @@ export default function APIPageClient({ machineId }) {
   };
 
   const handleToggleKey = async (id, isActive) => {
+    if (updatingAllKeys) return;
+    setUpdatingKeys(count => count + 1);
     try {
       const res = await fetch(`/api/keys/${id}`, {
         method: "PUT",
@@ -729,6 +734,29 @@ export default function APIPageClient({ machineId }) {
       }
     } catch (error) {
       console.log("Error toggling key:", error);
+    } finally {
+      setUpdatingKeys(count => count - 1);
+    }
+  };
+
+  const handleSetAllKeysActive = async (isActive) => {
+    if (updatingAllKeys || updatingKeys > 0) return;
+    setUpdatingAllKeys(true);
+    setBulkKeyMessage(null);
+    try {
+      const res = await fetch("/api/keys", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ isActive }),
+      });
+      if (!res.ok) throw new Error("Failed to update API keys");
+      setKeys(previous => previous.map(key => ({ ...key, isActive })));
+      setBulkKeyMessage({ text: isActive ? "All API keys enabled." : "All API keys disabled." });
+      await fetchData();
+    } catch {
+      setBulkKeyMessage({ error: true, text: "Could not update API keys. Try again." });
+    } finally {
+      setUpdatingAllKeys(false);
     }
   };
 
@@ -1169,6 +1197,32 @@ export default function APIPageClient({ machineId }) {
           />
         </div>
 
+        <div className="flex flex-col gap-2 pb-4 mb-4 border-b border-border">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="font-medium">All API keys</p>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="secondary" onClick={() => handleSetAllKeysActive(true)}
+                disabled={updatingAllKeys || updatingKeys > 0 || !keys.some(key => key.isActive === false)}>
+                Enable all
+              </Button>
+              <Button variant="secondary" disabled={updatingAllKeys || updatingKeys > 0 || !keys.some(key => key.isActive !== false)}
+                onClick={() => setConfirmState({
+                  title: "Disable all API keys?",
+                  message: "Requests using these keys will no longer be accepted. The Require API key setting stays the same.",
+                  onConfirm: () => {
+                    setConfirmState(null);
+                    return handleSetAllKeysActive(false);
+                  },
+                })}>
+                Disable all
+              </Button>
+            </div>
+          </div>
+          <div role="status" className={bulkKeyMessage?.error ? "text-sm text-danger" : "text-sm text-text-muted"}>
+            {updatingAllKeys ? "Updating API keys…" : bulkKeyMessage?.text}
+          </div>
+        </div>
+
         {isRemoteHost && !requireApiKey && (
           <div className="mb-4 -mt-2">
             <SecurityWarning message="Endpoint is exposed without an API key." />
@@ -1272,6 +1326,7 @@ export default function APIPageClient({ machineId }) {
                     <Toggle
                       size="sm"
                       checked={key.isActive ?? true}
+                      disabled={updatingAllKeys}
                       onChange={(checked) => {
                         if (key.isActive && !checked) {
                           setConfirmState({
